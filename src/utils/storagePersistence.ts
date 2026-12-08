@@ -29,6 +29,16 @@ const IDB_STORE = 'templates';
 const IDB_KEY = 'active_template';
 const IDB_STUDIO_ASSETS_KEY = 'studio_theme_assets_v1';
 const IDB_EXTRA_ASSETS_KEY = 'studio_extra_assets_v1';
+const WORKSPACE_UPDATED_AT_KEY = 'bebros_workspace_updated_at_v1';
+
+interface SerializedAssetBlobRecord {
+  name: string;
+  type: string;
+  lastModified: number;
+  blob: Blob;
+}
+
+type StoredAssetEntry = File | SerializedAssetBlobRecord;
 
 interface SerializedLocalTemplate {
   folderName: string;
@@ -48,6 +58,76 @@ interface SerializedLocalTemplate {
 
 export type StudioAssetRoleKey = 'intro' | 'outro' | 'logo' | 'popup';
 
+export function getLocalWorkspaceUpdatedAt(): number {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_UPDATED_AT_KEY);
+    const num = Number(raw || 0);
+    return Number.isFinite(num) ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLocalWorkspaceUpdatedAt(ts = Date.now()): number {
+  try {
+    localStorage.setItem(WORKSPACE_UPDATED_AT_KEY, String(ts));
+  } catch {
+    // ignore
+  }
+  return ts;
+}
+
+export function stripDeadBlobUrlsFromAsset(
+  asset: StudioAssetConfig | null
+): StudioAssetConfig | null {
+  if (!asset) return null;
+  if (asset.assetUrl && asset.assetUrl.startsWith('blob:')) {
+    const { assetUrl: _dead, ...rest } = asset;
+    return rest;
+  }
+  return asset;
+}
+
+export function sanitizeMappingForStorage(
+  mapping: TemplateMappingConfig
+): TemplateMappingConfig {
+  return {
+    ...mapping,
+    studioTheme: {
+      ...mapping.studioTheme,
+      intro: stripDeadBlobUrlsFromAsset(mapping.studioTheme.intro),
+      outro: stripDeadBlobUrlsFromAsset(mapping.studioTheme.outro),
+      logoOverlay: stripDeadBlobUrlsFromAsset(mapping.studioTheme.logoOverlay),
+      popupGraphic: stripDeadBlobUrlsFromAsset(mapping.studioTheme.popupGraphic),
+      extraLayers: (mapping.studioTheme.extraLayers || [])
+        .map((l) => stripDeadBlobUrlsFromAsset(l))
+        .filter((l): l is StudioAssetConfig => Boolean(l)),
+    },
+  };
+}
+
+async function serializeFileForIdb(file: File): Promise<SerializedAssetBlobRecord> {
+  const buf = await file.arrayBuffer();
+  return {
+    name: file.name,
+    type: file.type || 'application/octet-stream',
+    lastModified: file.lastModified || Date.now(),
+    blob: new Blob([buf], { type: file.type || 'application/octet-stream' }),
+  };
+}
+
+function hydrateFileFromIdb(entry: StoredAssetEntry | undefined): File | null {
+  if (!entry) return null;
+  if (entry instanceof File) return entry;
+  if (entry && typeof entry === 'object' && 'blob' in entry && entry.blob instanceof Blob) {
+    return new File([entry.blob], entry.name || 'asset.bin', {
+      type: entry.type || entry.blob.type || 'application/octet-stream',
+      lastModified: entry.lastModified || Date.now(),
+    });
+  }
+  return null;
+}
+
 function openIdb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(IDB_NAME, 1);
@@ -66,17 +146,18 @@ export async function saveStudioAssetFileToCache(
   file: File | null
 ): Promise<void> {
   try {
+    const serialized = file ? await serializeFileForIdb(file) : null;
     const database = await openIdb();
     const existing =
-      (await new Promise<Record<string, File> | undefined>((resolve, reject) => {
+      (await new Promise<Record<string, StoredAssetEntry> | undefined>((resolve, reject) => {
         const tx = database.transaction(IDB_STORE, 'readonly');
         const req = tx.objectStore(IDB_STORE).get(IDB_STUDIO_ASSETS_KEY);
-        req.onsuccess = () => resolve(req.result as Record<string, File> | undefined);
+        req.onsuccess = () => resolve(req.result as Record<string, StoredAssetEntry> | undefined);
         req.onerror = () => reject(req.error);
       })) || {};
 
-    const next = { ...existing };
-    if (file) next[role] = file;
+    const next: Record<string, StoredAssetEntry> = { ...existing };
+    if (serialized) next[role] = serialized;
     else delete next[role];
 
     await new Promise<void>((resolve, reject) => {
@@ -94,17 +175,24 @@ export async function saveStudioAssetFileToCache(
 export async function loadStudioAssetFilesFromCache(): Promise<Partial<Record<StudioAssetRoleKey, File>>> {
   try {
     const database = await openIdb();
-    const saved = await new Promise<Partial<Record<StudioAssetRoleKey, File>> | undefined>(
+    const saved = await new Promise<Partial<Record<StudioAssetRoleKey, StoredAssetEntry>> | undefined>(
       (resolve, reject) => {
         const tx = database.transaction(IDB_STORE, 'readonly');
         const req = tx.objectStore(IDB_STORE).get(IDB_STUDIO_ASSETS_KEY);
         req.onsuccess = () =>
-          resolve(req.result as Partial<Record<StudioAssetRoleKey, File>> | undefined);
+          resolve(req.result as Partial<Record<StudioAssetRoleKey, StoredAssetEntry>> | undefined);
         req.onerror = () => reject(req.error);
       }
     );
     database.close();
-    return saved || {};
+    const result: Partial<Record<StudioAssetRoleKey, File>> = {};
+    if (saved) {
+      for (const role of ['intro', 'outro', 'logo', 'popup'] as StudioAssetRoleKey[]) {
+        const f = hydrateFileFromIdb(saved[role]);
+        if (f) result[role] = f;
+      }
+    }
+    return result;
   } catch {
     return {};
   }
@@ -115,17 +203,18 @@ export async function saveExtraAssetFileToCache(
   file: File | null
 ): Promise<void> {
   try {
+    const serialized = file ? await serializeFileForIdb(file) : null;
     const database = await openIdb();
     const existing =
-      (await new Promise<Record<string, File> | undefined>((resolve, reject) => {
+      (await new Promise<Record<string, StoredAssetEntry> | undefined>((resolve, reject) => {
         const tx = database.transaction(IDB_STORE, 'readonly');
         const req = tx.objectStore(IDB_STORE).get(IDB_EXTRA_ASSETS_KEY);
-        req.onsuccess = () => resolve(req.result as Record<string, File> | undefined);
+        req.onsuccess = () => resolve(req.result as Record<string, StoredAssetEntry> | undefined);
         req.onerror = () => reject(req.error);
       })) || {};
 
-    const next = { ...existing };
-    if (file) next[layerId] = file;
+    const next: Record<string, StoredAssetEntry> = { ...existing };
+    if (serialized) next[layerId] = serialized;
     else delete next[layerId];
 
     await new Promise<void>((resolve, reject) => {
@@ -143,14 +232,21 @@ export async function saveExtraAssetFileToCache(
 export async function loadExtraAssetFilesFromCache(): Promise<Record<string, File>> {
   try {
     const database = await openIdb();
-    const saved = await new Promise<Record<string, File> | undefined>((resolve, reject) => {
+    const saved = await new Promise<Record<string, StoredAssetEntry> | undefined>((resolve, reject) => {
       const tx = database.transaction(IDB_STORE, 'readonly');
       const req = tx.objectStore(IDB_STORE).get(IDB_EXTRA_ASSETS_KEY);
-      req.onsuccess = () => resolve(req.result as Record<string, File> | undefined);
+      req.onsuccess = () => resolve(req.result as Record<string, StoredAssetEntry> | undefined);
       req.onerror = () => reject(req.error);
     });
     database.close();
-    return saved || {};
+    const out: Record<string, File> = {};
+    if (saved) {
+      for (const [k, v] of Object.entries(saved)) {
+        const f = hydrateFileFromIdb(v);
+        if (f) out[k] = f;
+      }
+    }
+    return out;
   } catch {
     return {};
   }

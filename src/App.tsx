@@ -37,8 +37,12 @@ import {
   BridgeExtraTextPayload,
   BridgeStudioOverlayPayload,
   checkWindowsBridgeHealth,
+  fetchBridgeThemeAssetAsFile,
   fetchOutputVideoBlobViaBridge,
+  fetchWorkspacePresetFromBridge,
+  getBridgeThemeAssetUrl,
   processContestantViaBridge,
+  saveWorkspacePresetToBridge,
   scanVideosViaBridge,
   uploadThemeAssetToBridge,
 } from './utils/windowsBridgeClient';
@@ -59,16 +63,19 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import {
+  getLocalWorkspaceUpdatedAt,
   loadExtraAssetFilesFromCache,
   loadLatestTemplateFromFirestore,
   loadStudioAssetFilesFromCache,
   loadTemplateFromLocalCache,
   loadWorkspaceFromFirestore,
+  sanitizeMappingForStorage,
   saveExtraAssetFileToCache,
   saveStudioAssetFileToCache,
   saveTemplateToFirestore,
   saveTemplateToLocalCache,
   saveWorkspaceToFirestore,
+  setLocalWorkspaceUpdatedAt,
   StudioAssetRoleKey,
 } from './utils/storagePersistence';
 import { detectGitHubRepoFromLocation } from './utils/githubIntegration';
@@ -261,12 +268,24 @@ function loadSavedSettings(): BatchSettings {
   };
 }
 
+function hasConfiguredStudioAssets(m: TemplateMappingConfig): boolean {
+  const st = m.studioTheme;
+  return Boolean(
+    st.intro ||
+      st.outro ||
+      st.logoOverlay ||
+      st.popupGraphic ||
+      (st.extraLayers && st.extraLayers.length > 0) ||
+      (st.extraTextLayers && st.extraTextLayers.length > 0)
+  );
+}
+
 function loadSavedMapping(): TemplateMappingConfig {
   try {
     const raw = localStorage.getItem(MAPPING_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<TemplateMappingConfig>;
-      return normalizeMappingConfig(DEFAULT_MAPPING, parsed);
+      return sanitizeMappingForStorage(normalizeMappingConfig(DEFAULT_MAPPING, parsed));
     }
   } catch {
     // ignore storage errors
@@ -316,6 +335,9 @@ function StudioApp() {
   const mappingRef = useRef(mapping);
   mappingRef.current = mapping;
   const syncingBridgeAssetsRef = useRef(false);
+  const bridgePresetSyncedRef = useRef(false);
+  const skipNextBridgeSaveRef = useRef(false);
+  const workspaceUpdatedAtRef = useRef<number>(getLocalWorkspaceUpdatedAt());
   const skipNextCloudSaveRef = useRef(false);
   const studioAssetFilesRef = useRef<Partial<Record<StudioAssetRoleKey, File>>>({});
   const studioAssetUrlsRef = useRef<Partial<Record<StudioAssetRoleKey, string>>>({});
@@ -323,6 +345,7 @@ function StudioApp() {
   const extraAssetUrlsRef = useRef<Record<string, string>>({});
 
   const updateSettings = useCallback((partial: Partial<BatchSettings>) => {
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     setSettings((prev) => {
       const next = { ...prev, ...partial };
       try {
@@ -335,10 +358,11 @@ function StudioApp() {
   }, []);
 
   const updateMapping = useCallback((partial: Partial<TemplateMappingConfig>) => {
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     setMapping((prev) => {
       const next = normalizeMappingConfig(prev, partial);
       try {
-        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(next)));
       } catch {
         // ignore
       }
@@ -347,6 +371,7 @@ function StudioApp() {
   }, []);
 
   const updateFilenameRules = useCallback((partial: Partial<FilenameParseRules>) => {
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     setFilenameRules((prev) => {
       const next = { ...prev, ...partial };
       try {
@@ -431,7 +456,7 @@ function StudioApp() {
           });
           const next = { ...prev, studioTheme: nextTheme };
           try {
-            localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+            localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(next)));
           } catch {
             // ignore
           }
@@ -573,98 +598,303 @@ function StudioApp() {
     };
   }, [checkBridge, bridgeState]);
 
-  // Tự động đồng bộ tư liệu .MOV/.PNG đã lưu sang Windows Bridge ngay khi Bridge vừa kết nối
+  // Tự động đồng bộ 2 chiều cấu hình & tư liệu .MOV/.PNG giữa trình duyệt Web/PC và ổ đĩa Windows Bridge
   useEffect(() => {
     if (bridgeState !== 'connected' || syncingBridgeAssetsRef.current) return;
-    const theme = mappingRef.current.studioTheme;
-    const rolePairs: Array<[StudioAssetRoleKey, 'intro' | 'outro' | 'logoOverlay' | 'popupGraphic']> = [
-      ['intro', 'intro'],
-      ['outro', 'outro'],
-      ['logo', 'logoOverlay'],
-      ['popup', 'popupGraphic'],
-    ];
 
-    const missingRoles = rolePairs.filter(([role, key]) => {
-      const cfg = theme[key];
-      return Boolean(cfg && !cfg.localWindowsPath && studioAssetFilesRef.current[role]);
-    });
-    const missingExtras = (theme.extraLayers || []).filter(
-      (layer) => !layer.localWindowsPath && Boolean(extraAssetFilesRef.current[layer.id])
-    );
+    const uploadMissingAssetsAndSavePreset = async (activeMapping: TemplateMappingConfig) => {
+      const theme = activeMapping.studioTheme;
+      const rolePairs: Array<[StudioAssetRoleKey, 'intro' | 'outro' | 'logoOverlay' | 'popupGraphic']> = [
+        ['intro', 'intro'],
+        ['outro', 'outro'],
+        ['logo', 'logoOverlay'],
+        ['popup', 'popupGraphic'],
+      ];
 
-    if (missingRoles.length === 0 && missingExtras.length === 0) return;
+      const isVolatileTempPath = (p?: string) => Boolean(p && p.includes('bebros-theme-assets'));
+      const missingRoles = rolePairs.filter(([role, key]) => {
+        const cfg = theme[key];
+        return Boolean(
+          cfg &&
+            (!cfg.localWindowsPath || isVolatileTempPath(cfg.localWindowsPath)) &&
+            studioAssetFilesRef.current[role]
+        );
+      });
+      const missingExtras = (theme.extraLayers || []).filter(
+        (layer) =>
+          (!layer.localWindowsPath || isVolatileTempPath(layer.localWindowsPath)) &&
+          Boolean(extraAssetFilesRef.current[layer.id])
+      );
+
+      const uploadedRolePaths: Partial<Record<'intro' | 'outro' | 'logoOverlay' | 'popupGraphic', string>> = {};
+      for (const [role, key] of missingRoles) {
+        const file = studioAssetFilesRef.current[role];
+        if (!file) continue;
+        try {
+          const up = await uploadThemeAssetToBridge(settings.localAgentUrl, file);
+          if (up.ok && up.localPath) {
+            uploadedRolePaths[key] = up.localPath;
+          }
+        } catch {
+          // thử lại ở lần xuất hoặc kết nối kế tiếp
+        }
+      }
+
+      const uploadedExtraPaths: Record<string, string> = {};
+      for (const layer of missingExtras) {
+        const file = extraAssetFilesRef.current[layer.id];
+        if (!file) continue;
+        try {
+          const up = await uploadThemeAssetToBridge(settings.localAgentUrl, file);
+          if (up.ok && up.localPath) {
+            uploadedExtraPaths[layer.id] = up.localPath;
+          }
+        } catch {
+          // thử lại sau
+        }
+      }
+
+      let finalMapping = activeMapping;
+      if (Object.keys(uploadedRolePaths).length > 0 || Object.keys(uploadedExtraPaths).length > 0) {
+        const nextTheme: StudioThemeConfig = {
+          ...activeMapping.studioTheme,
+          intro:
+            activeMapping.studioTheme.intro && uploadedRolePaths.intro
+              ? {
+                  ...activeMapping.studioTheme.intro,
+                  localWindowsPath: uploadedRolePaths.intro,
+                  assetUrl:
+                    activeMapping.studioTheme.intro.assetUrl ||
+                    getBridgeThemeAssetUrl(settings.localAgentUrl, uploadedRolePaths.intro),
+                }
+              : activeMapping.studioTheme.intro,
+          outro:
+            activeMapping.studioTheme.outro && uploadedRolePaths.outro
+              ? {
+                  ...activeMapping.studioTheme.outro,
+                  localWindowsPath: uploadedRolePaths.outro,
+                  assetUrl:
+                    activeMapping.studioTheme.outro.assetUrl ||
+                    getBridgeThemeAssetUrl(settings.localAgentUrl, uploadedRolePaths.outro),
+                }
+              : activeMapping.studioTheme.outro,
+          logoOverlay:
+            activeMapping.studioTheme.logoOverlay && uploadedRolePaths.logoOverlay
+              ? {
+                  ...activeMapping.studioTheme.logoOverlay,
+                  localWindowsPath: uploadedRolePaths.logoOverlay,
+                  assetUrl:
+                    activeMapping.studioTheme.logoOverlay.assetUrl ||
+                    getBridgeThemeAssetUrl(settings.localAgentUrl, uploadedRolePaths.logoOverlay),
+                }
+              : activeMapping.studioTheme.logoOverlay,
+          popupGraphic:
+            activeMapping.studioTheme.popupGraphic && uploadedRolePaths.popupGraphic
+              ? {
+                  ...activeMapping.studioTheme.popupGraphic,
+                  localWindowsPath: uploadedRolePaths.popupGraphic,
+                  assetUrl:
+                    activeMapping.studioTheme.popupGraphic.assetUrl ||
+                    getBridgeThemeAssetUrl(settings.localAgentUrl, uploadedRolePaths.popupGraphic),
+                }
+              : activeMapping.studioTheme.popupGraphic,
+          extraLayers: (activeMapping.studioTheme.extraLayers || []).map((layer) =>
+            uploadedExtraPaths[layer.id]
+              ? {
+                  ...layer,
+                  localWindowsPath: uploadedExtraPaths[layer.id],
+                  assetUrl:
+                    layer.assetUrl ||
+                    getBridgeThemeAssetUrl(settings.localAgentUrl, uploadedExtraPaths[layer.id]),
+                }
+              : layer
+          ),
+        };
+        finalMapping = { ...activeMapping, studioTheme: nextTheme };
+        skipNextBridgeSaveRef.current = true;
+        setMapping(finalMapping);
+        try {
+          localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(finalMapping)));
+        } catch {
+          // ignore
+        }
+        window.setTimeout(() => {
+          skipNextBridgeSaveRef.current = false;
+        }, 400);
+      }
+
+      await saveWorkspacePresetToBridge(settings.localAgentUrl, {
+        updatedAt: workspaceUpdatedAtRef.current || Date.now(),
+        settings,
+        mapping: sanitizeMappingForStorage(finalMapping),
+        filenameRules,
+      });
+    };
 
     syncingBridgeAssetsRef.current = true;
     void (async () => {
       try {
-        const uploadedRolePaths: Partial<Record<'intro' | 'outro' | 'logoOverlay' | 'popupGraphic', string>> = {};
-        for (const [role, key] of missingRoles) {
-          const file = studioAssetFilesRef.current[role];
-          if (!file) continue;
-          try {
-            const up = await uploadThemeAssetToBridge(settings.localAgentUrl, file);
-            if (up.ok && up.localPath) {
-              uploadedRolePaths[key] = up.localPath;
-            }
-          } catch {
-            // thử lại ở lần xuất hoặc kết nối kế tiếp
-          }
-        }
+        if (!bridgePresetSyncedRef.current) {
+          const bridgeResp = await fetchWorkspacePresetFromBridge(settings.localAgentUrl);
+          bridgePresetSyncedRef.current = true;
 
-        const uploadedExtraPaths: Record<string, string> = {};
-        for (const layer of missingExtras) {
-          const file = extraAssetFilesRef.current[layer.id];
-          if (!file) continue;
-          try {
-            const up = await uploadThemeAssetToBridge(settings.localAgentUrl, file);
-            if (up.ok && up.localPath) {
-              uploadedExtraPaths[layer.id] = up.localPath;
-            }
-          } catch {
-            // thử lại sau
-          }
-        }
+          const bridgePreset = bridgeResp.ok && bridgeResp.exists ? bridgeResp.preset : undefined;
+          const bridgeTs = Number(bridgePreset?.updatedAt || 0);
+          const localTs = workspaceUpdatedAtRef.current;
+          const localHasAssets = hasConfiguredStudioAssets(mappingRef.current);
+          const bridgeHasAssets = Boolean(
+            bridgePreset?.mapping && hasConfiguredStudioAssets(bridgePreset.mapping)
+          );
 
-        if (Object.keys(uploadedRolePaths).length > 0 || Object.keys(uploadedExtraPaths).length > 0) {
-          setMapping((prev) => {
-            const nextTheme: StudioThemeConfig = {
-              ...prev.studioTheme,
-              intro:
-                prev.studioTheme.intro && uploadedRolePaths.intro
-                  ? { ...prev.studioTheme.intro, localWindowsPath: uploadedRolePaths.intro }
-                  : prev.studioTheme.intro,
-              outro:
-                prev.studioTheme.outro && uploadedRolePaths.outro
-                  ? { ...prev.studioTheme.outro, localWindowsPath: uploadedRolePaths.outro }
-                  : prev.studioTheme.outro,
-              logoOverlay:
-                prev.studioTheme.logoOverlay && uploadedRolePaths.logoOverlay
-                  ? { ...prev.studioTheme.logoOverlay, localWindowsPath: uploadedRolePaths.logoOverlay }
-                  : prev.studioTheme.logoOverlay,
-              popupGraphic:
-                prev.studioTheme.popupGraphic && uploadedRolePaths.popupGraphic
-                  ? { ...prev.studioTheme.popupGraphic, localWindowsPath: uploadedRolePaths.popupGraphic }
-                  : prev.studioTheme.popupGraphic,
-              extraLayers: (prev.studioTheme.extraLayers || []).map((layer) =>
-                uploadedExtraPaths[layer.id]
-                  ? { ...layer, localWindowsPath: uploadedExtraPaths[layer.id] }
-                  : layer
-              ),
+          const shouldPullFromBridge = Boolean(
+            bridgePreset?.mapping &&
+              (bridgeTs > localTs || (!localHasAssets && bridgeHasAssets))
+          );
+
+          if (shouldPullFromBridge && bridgePreset?.mapping) {
+            skipNextBridgeSaveRef.current = true;
+            const restoredMapping = normalizeMappingConfig(DEFAULT_MAPPING, bridgePreset.mapping);
+            const attachAssetUrl = (
+              role: StudioAssetRoleKey,
+              cfg: StudioAssetConfig | null
+            ): StudioAssetConfig | null => {
+              if (!cfg) return null;
+              const localBlob = studioAssetUrlsRef.current[role];
+              const bridgeUrl = cfg.localWindowsPath
+                ? getBridgeThemeAssetUrl(settings.localAgentUrl, cfg.localWindowsPath)
+                : '';
+              return {
+                ...cfg,
+                assetUrl: localBlob || cfg.assetUrl || bridgeUrl || undefined,
+              };
             };
-            const next = { ...prev, studioTheme: nextTheme };
+
+            restoredMapping.studioTheme = {
+              ...restoredMapping.studioTheme,
+              intro: attachAssetUrl('intro', restoredMapping.studioTheme.intro),
+              outro: attachAssetUrl('outro', restoredMapping.studioTheme.outro),
+              logoOverlay: attachAssetUrl('logo', restoredMapping.studioTheme.logoOverlay),
+              popupGraphic: attachAssetUrl('popup', restoredMapping.studioTheme.popupGraphic),
+              extraLayers: (restoredMapping.studioTheme.extraLayers || []).map((layer) => {
+                const localBlob = extraAssetUrlsRef.current[layer.id];
+                const bridgeUrl = layer.localWindowsPath
+                  ? getBridgeThemeAssetUrl(settings.localAgentUrl, layer.localWindowsPath)
+                  : '';
+                return {
+                  ...layer,
+                  assetUrl: localBlob || layer.assetUrl || bridgeUrl || undefined,
+                };
+              }),
+            };
+
+            workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt(bridgeTs || Date.now());
+            setMapping(restoredMapping);
             try {
-              localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+              localStorage.setItem(
+                MAPPING_STORAGE_KEY,
+                JSON.stringify(sanitizeMappingForStorage(restoredMapping))
+              );
             } catch {
               // ignore
             }
-            return next;
-          });
+
+            if (bridgePreset.settings) {
+              setSettings((prev) => {
+                const nextSettings = {
+                  ...prev,
+                  ...bridgePreset.settings,
+                  localAgentUrl: prev.localAgentUrl,
+                  githubRepo: prev.githubRepo || bridgePreset.settings?.githubRepo || '',
+                };
+                try {
+                  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(nextSettings));
+                } catch {
+                  // ignore
+                }
+                return nextSettings;
+              });
+            }
+
+            if (bridgePreset.filenameRules) {
+              setFilenameRules((prev) => {
+                const nextRules = { ...prev, ...bridgePreset.filenameRules };
+                try {
+                  localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(nextRules));
+                } catch {
+                  // ignore
+                }
+                return nextRules;
+              });
+            }
+
+            // Lưu bản sao tư liệu từ Windows Bridge vào IndexedDB của trình duyệt hiện tại để chạy offline
+            const cacheRolePairs: Array<[StudioAssetRoleKey, StudioAssetConfig | null]> = [
+              ['intro', restoredMapping.studioTheme.intro],
+              ['outro', restoredMapping.studioTheme.outro],
+              ['logo', restoredMapping.studioTheme.logoOverlay],
+              ['popup', restoredMapping.studioTheme.popupGraphic],
+            ];
+            for (const [role, cfg] of cacheRolePairs) {
+              if (!cfg?.localWindowsPath) continue;
+              const existingFile = studioAssetFilesRef.current[role];
+              if (!existingFile || existingFile.name !== cfg.fileName) {
+                const downloaded = await fetchBridgeThemeAssetAsFile(
+                  settings.localAgentUrl,
+                  cfg.localWindowsPath,
+                  cfg.fileName
+                );
+                if (downloaded) {
+                  studioAssetFilesRef.current[role] = downloaded;
+                  void saveStudioAssetFileToCache(role, downloaded);
+                }
+              }
+            }
+            for (const layer of restoredMapping.studioTheme.extraLayers || []) {
+              if (!layer.localWindowsPath) continue;
+              const existingFile = extraAssetFilesRef.current[layer.id];
+              if (!existingFile || existingFile.name !== layer.fileName) {
+                const downloaded = await fetchBridgeThemeAssetAsFile(
+                  settings.localAgentUrl,
+                  layer.localWindowsPath,
+                  layer.fileName
+                );
+                if (downloaded) {
+                  extraAssetFilesRef.current[layer.id] = downloaded;
+                  void saveExtraAssetFileToCache(layer.id, downloaded);
+                }
+              }
+            }
+
+            window.setTimeout(() => {
+              skipNextBridgeSaveRef.current = false;
+            }, 500);
+            return;
+          }
         }
+
+        await uploadMissingAssetsAndSavePreset(mappingRef.current);
       } finally {
         syncingBridgeAssetsRef.current = false;
       }
     })();
   }, [bridgeState, settings.localAgentUrl]);
+
+  // Tự động lưu cấu hình thiết lập ra ổ đĩa Windows Bridge mỗi khi người dùng chỉnh sửa (Web <-> PC dùng chung)
+  useEffect(() => {
+    if (bridgeState !== 'connected' || !bridgePresetSyncedRef.current) return;
+    if (skipNextBridgeSaveRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      void saveWorkspacePresetToBridge(settings.localAgentUrl, {
+        updatedAt: workspaceUpdatedAtRef.current || Date.now(),
+        settings,
+        mapping: sanitizeMappingForStorage(mapping),
+        filenameRules,
+      });
+    }, 700);
+
+    return () => window.clearTimeout(timer);
+  }, [bridgeState, settings, mapping, filenameRules]);
 
   const handleSignInFirebase = async () => {
     try {
@@ -841,6 +1071,7 @@ function StudioApp() {
       }
     }
 
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     const themeKey = ROLE_TO_THEME_KEY[role];
     setMapping((prev) => {
       const nextAsset = createDefaultAssetForRole(
@@ -860,7 +1091,7 @@ function StudioApp() {
         },
       };
       try {
-        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(next)));
       } catch {
         // ignore
       }
@@ -878,7 +1109,7 @@ function StudioApp() {
 
     setNoticeMessage({
       type: 'success',
-      text: `Đã nạp tệp ${roleText} "${file.name}" và tự động lưu vào trình duyệt.`,
+      text: `Đã nạp tệp ${roleText} "${file.name}" và tự động lưu cho các lần mở sau.`,
     });
   };
 
@@ -891,6 +1122,7 @@ function StudioApp() {
     delete studioAssetFilesRef.current[role];
     void saveStudioAssetFileToCache(role, null);
 
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     const themeKey = ROLE_TO_THEME_KEY[role];
     setMapping((prev) => {
       const next: TemplateMappingConfig = {
@@ -901,7 +1133,7 @@ function StudioApp() {
         },
       };
       try {
-        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(next)));
       } catch {
         // ignore
       }
@@ -954,6 +1186,7 @@ function StudioApp() {
       opacity: 1,
     };
 
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     setMapping((prev) => {
       const next: TemplateMappingConfig = {
         ...prev,
@@ -963,7 +1196,7 @@ function StudioApp() {
         },
       };
       try {
-        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(next)));
       } catch {
         // ignore
       }
@@ -972,7 +1205,7 @@ function StudioApp() {
 
     setNoticeMessage({
       type: 'success',
-      text: `Đã thêm lớp tự động "${file.name}" lên timeline và lưu vào trình duyệt.`,
+      text: `Đã thêm lớp tự động "${file.name}" lên timeline và lưu cho các lần mở sau.`,
     });
   };
 
@@ -985,6 +1218,7 @@ function StudioApp() {
     delete extraAssetFilesRef.current[layerId];
     void saveExtraAssetFileToCache(layerId, null);
 
+    workspaceUpdatedAtRef.current = setLocalWorkspaceUpdatedAt();
     setMapping((prev) => {
       const next: TemplateMappingConfig = {
         ...prev,
@@ -994,7 +1228,7 @@ function StudioApp() {
         },
       };
       try {
-        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(sanitizeMappingForStorage(next)));
       } catch {
         // ignore
       }

@@ -20,6 +20,13 @@ const HOST = '127.0.0.1';
 
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.m4v', '.webm']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+const PRESET_DIR =
+  process.platform === 'win32'
+    ? path.join(LOCAL_APP_DATA, 'VideoAutoDesign', 'saved-studio-preset')
+    : path.join(os.tmpdir(), 'bebros-saved-studio-preset');
+const SAVED_ASSETS_DIR = path.join(PRESET_DIR, 'assets');
+const PRESET_FILE = path.join(PRESET_DIR, 'workspace-preset.json');
 const THEME_ASSETS_DIR = path.join(os.tmpdir(), 'bebros-theme-assets');
 const OFFLINE_APP_DIR = path.join(__dirname, 'app');
 
@@ -35,6 +42,14 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.m4v': 'video/mp4',
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
@@ -188,8 +203,142 @@ function escapeDrawtext(text) {
   return String(text || '')
     .replace(/\\\\/g, '\\\\\\\\')
     .replace(/:/g, '\\\\:')
-    .replace(/'/g, "\\\\'")
-    .replace(/\\n/g, ' ');
+    .replace(/'/g, '')
+    .replace(/\\r?\\n/g, ' ');
+}
+
+function escapeFilterPath(p) {
+  return String(p || '')
+    .replace(/\\\\/g, '/')
+    .replace(/:/g, '\\\\:')
+    .replace(/'/g, "\\\\'");
+}
+
+let cachedFontEntries = null;
+function getSystemFontEntries() {
+  if (cachedFontEntries) return cachedFontEntries;
+  const entries = [];
+  const winDir = process.env.WINDIR || 'C:\\\\Windows';
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const dirs = [
+    path.join(winDir, 'Fonts'),
+    path.join(localAppData, 'Microsoft', 'Windows', 'Fonts'),
+    '/usr/share/fonts',
+  ];
+  const scanDir = (dir, depth = 0) => {
+    if (depth > 3 || !dir || !fs.existsSync(dir)) return;
+    try {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, item.name);
+        if (item.isDirectory()) {
+          scanDir(fullPath, depth + 1);
+        } else if (/\\.(ttf|otf)$/i.test(item.name)) {
+          entries.push({
+            fileName: item.name,
+            lower: item.name.toLowerCase(),
+            norm: item.name.toLowerCase().replace(/[^a-z0-9]/g, ''),
+            fullPath,
+          });
+        }
+      }
+    } catch {}
+  };
+  for (const d of dirs) scanDir(d);
+  cachedFontEntries = entries;
+  return entries;
+}
+
+function normalizeWeightNumber(weightMode) {
+  if (typeof weightMode === 'number' && Number.isFinite(weightMode)) return weightMode;
+  if (weightMode === 'double_bold') return 900;
+  if (weightMode === 'bold') return 700;
+  if (weightMode === 'normal') return 400;
+  return 400;
+}
+
+function findMatchingFontFile(familyKey, weightNum, isItalic) {
+  const entries = getSystemFontEntries();
+  if (entries.length === 0) return null;
+
+  const aliases = {
+    montserrat: ['montserrat'],
+    plusjakartasans: ['plusjakartasans', 'jakarta'],
+    bevietnampro: ['bevietnampro', 'bevietnam'],
+    oswald: ['oswald'],
+    roboto: ['roboto'],
+    segoeui: ['segoeui', 'seguibl', 'seguisb', 'segoeuib', 'segoeuiz', 'segoeuii', 'segoeuil'],
+    arial: ['arial', 'ariblk', 'arialbd', 'arialbi', 'ariali'],
+    tahoma: ['tahoma', 'tahomabd'],
+    verdana: ['verdana', 'verdanab', 'verdanaz', 'verdanai'],
+    timesnewroman: ['times', 'timesbd', 'timesbi', 'timesi'],
+    calibri: ['calibri', 'calibrib', 'calibriz', 'calibrii'],
+    impact: ['impact'],
+    consolas: ['consola', 'consolab', 'consolaz', 'consolai'],
+  };
+
+  const tokens = aliases[familyKey] || [familyKey];
+  const matches = entries.filter((e) => tokens.some((tk) => tk && e.norm.includes(tk)));
+  if (matches.length === 0) return null;
+
+  let best = null;
+  let bestScore = -1e9;
+  for (const m of matches) {
+    const n = m.norm;
+    let score = 0;
+    const hasItalic = /(italic|oblique|[a-z](bi|i|z)\\.(ttf|otf)$)/i.test(m.lower);
+    if (isItalic) score += hasItalic ? 60 : -20;
+    else score += hasItalic ? -80 : 25;
+
+    const isBlack = /(black|blk|heavy|extrabold|xbold)/i.test(n);
+    const isBold = (/(bold|bd\\.)/i.test(m.lower) || /uib\\.(ttf|otf)$/i.test(m.lower)) && !/semibold|demibold/i.test(n);
+    const isSemi = /(semibold|demibold|medium|med)/i.test(n) || /(sb|semib)\\.(ttf|otf)$/i.test(m.lower);
+    const isLight = /(light|thin)/i.test(n) || /(sl|uil)\\.(ttf|otf)$/i.test(m.lower);
+
+    if (weightNum >= 850) {
+      if (isBlack) score += 100;
+      else if (isBold) score += 70;
+      else if (isSemi) score += 45;
+      else if (!isLight) score += 15;
+    } else if (weightNum >= 650) {
+      if (isBold) score += 100;
+      else if (isSemi) score += 65;
+      else if (isBlack) score += 50;
+      else if (!isLight) score += 20;
+    } else if (weightNum >= 500) {
+      if (isSemi) score += 90;
+      else if (isBold) score += 60;
+      else if (!isLight && !isBlack) score += 40;
+    } else {
+      if (!isBlack && !isBold && !isSemi && !isLight) score += 90;
+      else if (/regular|normal|book/i.test(n)) score += 100;
+      else if (isLight) score += 30;
+    }
+
+    if (m.lower.endsWith('.ttf')) score += 5;
+    if (score > bestScore) {
+      bestScore = score;
+      best = m.fullPath;
+    }
+  }
+  return best;
+}
+
+function resolveWindowsFontOption(fontFamily, weightMode, isItalic) {
+  const familyKey = String(fontFamily || 'Montserrat').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const weightNum = normalizeWeightNumber(weightMode);
+  const tryFamilies = [familyKey, 'segoeui', 'arial', 'tahoma', 'dejavusans'];
+  for (const fk of tryFamilies) {
+    const found = findMatchingFontFile(fk, weightNum, Boolean(isItalic));
+    if (found) {
+      return \`fontfile='\${escapeFilterPath(found)}'\`;
+    }
+  }
+  const allFonts = getSystemFontEntries();
+  if (allFonts.length > 0) {
+    return \`fontfile='\${escapeFilterPath(allFonts[0].fullPath)}'\`;
+  }
+  const safeFamily = escapeDrawtext(fontFamily || 'Sans').replace(/\\\\:/g, ' ');
+  return \`font='\${safeFamily}'\`;
 }
 
 function resolveWindowSec(item, perfDur) {
@@ -426,7 +575,7 @@ const server = http.createServer(async (req, res) => {
       const env = await detectEnvironmentInfo();
       sendJson(res, 200, {
         connected: true,
-        version: '2.0.0',
+        version: '2.0.1',
         platform: process.platform,
         capcutDetected: Boolean(capcutDraftsRoot),
         capcutDraftsRoot: capcutDraftsRoot || '',
@@ -465,15 +614,136 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && req.url.startsWith('/api/theme-asset')) {
+      const u = new URL(req.url, \`http://\${HOST}:\${PORT}\`);
+      const rawPath = u.searchParams.get('path') || '';
+      const resolved = rawPath ? path.resolve(rawPath) : '';
+      const allowedRoots = [path.resolve(SAVED_ASSETS_DIR), path.resolve(THEME_ASSETS_DIR)];
+      const isAllowed =
+        resolved &&
+        allowedRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+      if (!isAllowed || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+        sendJson(res, 404, { ok: false, error: 'Không tìm thấy tệp tư liệu trên máy.' });
+        return;
+      }
+      const stat = fs.statSync(resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const rangeHeader = req.headers.range;
+      if (rangeHeader) {
+        const match = /bytes=(\\d+)-(\\d*)/.exec(rangeHeader);
+        if (match) {
+          const start = Number(match[1]);
+          const end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+          if (start >= 0 && start <= end && end < stat.size) {
+            res.writeHead(206, {
+              'Content-Type': contentType,
+              'Content-Range': \`bytes \${start}-\${end}/\${stat.size}\`,
+              'Accept-Ranges': 'bytes',
+              'Content-Length': end - start + 1,
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'public, max-age=86400',
+            });
+            fs.createReadStream(resolved, { start, end }).pipe(res);
+            return;
+          }
+        }
+      }
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': stat.size,
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      fs.createReadStream(resolved).pipe(res);
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/api/workspace-preset') {
+      if (!fs.existsSync(PRESET_FILE)) {
+        sendJson(res, 200, { ok: true, exists: false });
+        return;
+      }
+      try {
+        const preset = JSON.parse(fs.readFileSync(PRESET_FILE, 'utf8'));
+        const verifyAsset = (cfg) => {
+          if (!cfg || typeof cfg !== 'object') return cfg;
+          let lp = typeof cfg.localWindowsPath === 'string' ? cfg.localWindowsPath : '';
+          if (lp && !fs.existsSync(lp)) {
+            const byName = path.join(SAVED_ASSETS_DIR, path.basename(lp));
+            lp = fs.existsSync(byName) ? byName : '';
+          }
+          const next = { ...cfg };
+          if (lp) {
+            next.localWindowsPath = lp;
+            next.assetUrl = \`http://\${HOST}:\${PORT}/api/theme-asset?path=\${encodeURIComponent(lp)}\`;
+          } else {
+            delete next.localWindowsPath;
+            if (typeof next.assetUrl === 'string' && next.assetUrl.startsWith('blob:')) {
+              delete next.assetUrl;
+            }
+          }
+          return next;
+        };
+        if (preset?.mapping?.studioTheme) {
+          const st = preset.mapping.studioTheme;
+          st.intro = verifyAsset(st.intro);
+          st.outro = verifyAsset(st.outro);
+          st.logoOverlay = verifyAsset(st.logoOverlay);
+          st.popupGraphic = verifyAsset(st.popupGraphic);
+          if (Array.isArray(st.extraLayers)) {
+            st.extraLayers = st.extraLayers.map((l) => verifyAsset(l));
+          }
+        }
+        sendJson(res, 200, { ok: true, exists: true, preset });
+      } catch {
+        sendJson(res, 200, { ok: true, exists: false });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/workspace-preset') {
+      if (!fs.existsSync(PRESET_DIR)) {
+        fs.mkdirSync(PRESET_DIR, { recursive: true });
+      }
+      const body = await readJsonBody(req);
+      const stripBlob = (cfg) => {
+        if (!cfg || typeof cfg !== 'object') return cfg;
+        const copy = { ...cfg };
+        if (typeof copy.assetUrl === 'string' && copy.assetUrl.startsWith('blob:')) {
+          delete copy.assetUrl;
+        }
+        return copy;
+      };
+      if (body?.mapping?.studioTheme) {
+        const st = body.mapping.studioTheme;
+        st.intro = stripBlob(st.intro);
+        st.outro = stripBlob(st.outro);
+        st.logoOverlay = stripBlob(st.logoOverlay);
+        st.popupGraphic = stripBlob(st.popupGraphic);
+        if (Array.isArray(st.extraLayers)) {
+          st.extraLayers = st.extraLayers.map((l) => stripBlob(l));
+        }
+      }
+      const tmpFile = PRESET_FILE + '.tmp';
+      fs.writeFileSync(tmpFile, JSON.stringify(body, null, 2), 'utf8');
+      fs.renameSync(tmpFile, PRESET_FILE);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     if (req.method === 'POST' && req.url === '/api/upload-theme-asset') {
-      if (!fs.existsSync(THEME_ASSETS_DIR)) {
-        fs.mkdirSync(THEME_ASSETS_DIR, { recursive: true });
+      if (!fs.existsSync(SAVED_ASSETS_DIR)) {
+        fs.mkdirSync(SAVED_ASSETS_DIR, { recursive: true });
       }
       const rawName = decodeURIComponent(String(req.headers['x-asset-name'] || 'asset.mov'));
       const safeName = rawName.replace(/[<>:"/\\\\|?*]/g, '_');
-      const targetPath = path.join(THEME_ASSETS_DIR, \`\${Date.now()}_\${safeName}\`);
       const buf = await readBinaryBody(req);
-      fs.writeFileSync(targetPath, buf);
+      const targetPath = path.join(SAVED_ASSETS_DIR, \`\${buf.length}_\${safeName}\`);
+      if (!fs.existsSync(targetPath)) {
+        fs.writeFileSync(targetPath, buf);
+      }
       sendJson(res, 200, { ok: true, localPath: targetPath });
       return;
     }
@@ -585,6 +855,8 @@ const server = http.createServer(async (req, res) => {
       const resolveTemplateFile = (relOrFull) => {
         if (!relOrFull) return null;
         if (fs.existsSync(relOrFull)) return relOrFull;
+        const pSaved = path.join(SAVED_ASSETS_DIR, path.basename(relOrFull));
+        if (fs.existsSync(pSaved)) return pSaved;
         const p1 = path.join(clonedProjectDir, relOrFull);
         if (fs.existsSync(p1)) return p1;
         if (windowsTemplatePath) {
@@ -766,29 +1038,15 @@ const server = http.createServer(async (req, res) => {
         currentStream = nextStream;
       });
 
-      const buildFontStyle = (weightMode, isItalic) => {
-        let num = 400;
-        if (typeof weightMode === 'number') num = weightMode;
-        else if (weightMode === 'double_bold') num = 900;
-        else if (weightMode === 'bold') num = 700;
-        else if (weightMode === 'normal') num = 400;
-
-        const map = {
-          100: 'Thin',
-          200: 'ExtraLight',
-          300: 'Light',
-          400: 'Regular',
-          500: 'Medium',
-          600: 'SemiBold',
-          700: 'Bold',
-          800: 'ExtraBold',
-          900: 'Black',
-        };
-        const baseName = map[num] || 'Regular';
-        if (isItalic) {
-          return baseName === 'Regular' ? 'Italic' : \`\${baseName} Italic\`;
+      const writeTempDrawtextFile = (rawText) => {
+        if (!fs.existsSync(THEME_ASSETS_DIR)) {
+          fs.mkdirSync(THEME_ASSETS_DIR, { recursive: true });
         }
-        return baseName;
+        const cleaned = String(rawText ?? '').replace(/[\\r\\n]+$/g, '');
+        const txtPath = path.join(THEME_ASSETS_DIR, \`txt_\${Date.now()}_\${tempMaskFiles.length + 1}.txt\`);
+        fs.writeFileSync(txtPath, cleaned, 'utf8');
+        tempMaskFiles.push(txtPath);
+        return txtPath;
       };
 
       const textLayers = overlayLayers.filter((l) => l.kind === 'text' && l.text);
@@ -801,7 +1059,9 @@ const server = http.createServer(async (req, res) => {
           const enableExpr = tl.isContinuousSpan
             ? ''
             : \`:enable='between(t,\${tl.startSec},\${tl.startSec + tl.durationSec})'\`;
-          return \`drawtext=text='\${escapeDrawtext(tl.text)}':fontsize=\${fsPx}:fontcolor=\${tl.textColor || '#FFFFFF'}:x='\${xExpr}':y='\${yExpr}'\${enableExpr}\`;
+          const fontOpt = resolveWindowsFontOption('Montserrat', 700, false);
+          const txtFile = writeTempDrawtextFile(tl.text);
+          return \`drawtext=\${fontOpt}:textfile='\${escapeFilterPath(txtFile)}':expansion=none:fontsize=\${fsPx}:fontcolor=\${tl.textColor || '#FFFFFF'}:x='\${xExpr}':y='\${yExpr}'\${enableExpr}\`;
         });
         filterComplex += \`;[\${currentStream}]\${drawFilters.join(',')}[vmain_txt]\`;
         currentStream = 'vmain_txt';
@@ -810,8 +1070,10 @@ const server = http.createServer(async (req, res) => {
         const pStart = Number(pc.startSec ?? popupStartSec ?? 2);
         const pDur = Math.max(0.5, Number(pc.durationSec ?? popupDurationSec ?? 6));
         const pEnd = pStart + pDur;
-        const eIn = pc.enterAnimation && pc.enterAnimation !== 'none' ? Math.max(0.1, Number(pc.enterDurationSec ?? 0.4)) : 0.01;
-        const eOut = pc.exitAnimation && pc.exitAnimation !== 'none' ? Math.max(0.1, Number(pc.exitDurationSec ?? 0.3)) : 0.01;
+        const rawIn = pc.enterAnimation && pc.enterAnimation !== 'none' ? Math.max(0.1, Number(pc.enterDurationSec ?? 0.4)) : 0.01;
+        const rawOut = pc.exitAnimation && pc.exitAnimation !== 'none' ? Math.max(0.1, Number(pc.exitDurationSec ?? 0.3)) : 0.01;
+        const eIn = Math.min(rawIn, pDur * 0.45);
+        const eOut = Math.min(rawOut, pDur * 0.45);
         const ratio = outW / canvasWidth;
         const topFs = Math.max(14, Math.round((pc.fontSize || popupFontSize || 34) * ratio));
         const botFs = Math.max(11, Math.round((pc.subFontSize || Math.round(topFs * 0.62)) * ratio));
@@ -832,21 +1094,22 @@ const server = http.createServer(async (req, res) => {
         const enableExpr = \`:enable='between(t,\${pStart},\${pEnd})'\`;
         const boxParams = showBox ? ':box=1:boxcolor=black@0.68:boxborderw=10' : '';
         const shadowParams = pc.textShadowEnabled !== false ? ':shadowcolor=black@0.55:shadowx=2:shadowy=2' : '';
-        const fontBase = escapeDrawtext(pc.fontFamily || 'Montserrat');
 
         const topWeightMode = pc.topBoldWeight ?? (pc.topBold !== false ? 700 : 400);
         const botWeightMode = pc.bottomBoldWeight ?? (pc.bottomBold ? 700 : 400);
-        const topStyle = buildFontStyle(topWeightMode, Boolean(pc.topItalic));
-        const botStyle = buildFontStyle(botWeightMode, Boolean(pc.bottomItalic));
+        const topFontOpt = resolveWindowsFontOption(pc.fontFamily || 'Montserrat', topWeightMode, Boolean(pc.topItalic));
+        const botFontOpt = resolveWindowsFontOption(pc.fontFamily || 'Montserrat', botWeightMode, Boolean(pc.bottomItalic));
         const topColor = pc.textColor || popupTextColor || '#FFFFFF';
         const botColor = pc.subTextColor || '#E2E8F0';
 
         const filters = [];
         if (fallbackTopLine) {
-          filters.push(\`drawtext=font='\${fontBase}:style=\${topStyle}':text='\${escapeDrawtext(fallbackTopLine)}':fontsize=\${topFs}:fontcolor=\${topColor}:alpha='\${alphaExpr}'\${shadowParams}\${boxParams}:x='\${xExpr}':y='\${topY}'\${enableExpr}\`);
+          const topTxtFile = writeTempDrawtextFile(fallbackTopLine);
+          filters.push(\`drawtext=\${topFontOpt}:textfile='\${escapeFilterPath(topTxtFile)}':expansion=none:fontsize=\${topFs}:fontcolor=\${topColor}:alpha='\${alphaExpr}'\${shadowParams}\${boxParams}:x='\${xExpr}':y='\${topY}'\${enableExpr}\`);
         }
         if (fallbackBottomLine) {
-          filters.push(\`drawtext=font='\${fontBase}:style=\${botStyle}':text='\${escapeDrawtext(fallbackBottomLine)}':fontsize=\${botFs}:fontcolor=\${botColor}:alpha='\${alphaExpr}'\${shadowParams}\${boxParams}:x='\${xExpr}':y='\${botY}'\${enableExpr}\`);
+          const botTxtFile = writeTempDrawtextFile(fallbackBottomLine);
+          filters.push(\`drawtext=\${botFontOpt}:textfile='\${escapeFilterPath(botTxtFile)}':expansion=none:fontsize=\${botFs}:fontcolor=\${botColor}:alpha='\${alphaExpr}'\${shadowParams}\${boxParams}:x='\${xExpr}':y='\${botY}'\${enableExpr}\`);
         }
         filterComplex += \`;[\${currentStream}]\${filters.join(',')}[vmain_txt]\`;
         currentStream = 'vmain_txt';
@@ -865,10 +1128,10 @@ const server = http.createServer(async (req, res) => {
           const enableExpr = win.full ? '' : \`:enable='between(t,\${win.start},\${win.end})'\`;
           const boxParams = tl.showBackgroundBox ? ':box=1:boxcolor=black@0.65:boxborderw=8' : '';
           const shadowParams = tl.textShadowEnabled !== false ? ':shadowcolor=black@0.55:shadowx=2:shadowy=2' : '';
-          const fontBase = escapeDrawtext(tl.fontFamily || 'Montserrat');
-          const styleStr = buildFontStyle(tl.boldWeight ?? 700, Boolean(tl.italic));
+          const fontOpt = resolveWindowsFontOption(tl.fontFamily || 'Montserrat', tl.boldWeight ?? 700, Boolean(tl.italic));
           const col = tl.textColor || '#FFFFFF';
-          return \`drawtext=font='\${fontBase}:style=\${styleStr}':text='\${escapeDrawtext(tl.resolvedText)}':fontsize=\${fs}:fontcolor=\${col}\${shadowParams}\${boxParams}:x='\${xExpr}':y='\${yExpr}'\${enableExpr}\`;
+          const extraTxtFile = writeTempDrawtextFile(tl.resolvedText);
+          return \`drawtext=\${fontOpt}:textfile='\${escapeFilterPath(extraTxtFile)}':expansion=none:fontsize=\${fs}:fontcolor=\${col}\${shadowParams}\${boxParams}:x='\${xExpr}':y='\${yExpr}'\${enableExpr}\`;
         });
         filterComplex += \`;[\${currentStream}]\${extraDrawFilters.join(',')}[vmain_raw]\`;
       } else {
@@ -936,6 +1199,13 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      if (!fs.existsSync(THEME_ASSETS_DIR)) {
+        fs.mkdirSync(THEME_ASSETS_DIR, { recursive: true });
+      }
+      const fcScriptPath = path.join(THEME_ASSETS_DIR, \`fc_\${Date.now()}_\${Math.random().toString(36).slice(2, 6)}.ffscript\`);
+      fs.writeFileSync(fcScriptPath, filterComplex, 'utf8');
+      tempMaskFiles.push(fcScriptPath);
+
       const encoderCandidates = pickEncoderCandidates(safeCodec, env.gpuEncoders);
       let encodeSucceeded = false;
       let lastErr = null;
@@ -946,7 +1216,7 @@ const server = http.createServer(async (req, res) => {
             const runArgs = [
               ...ffArgs,
               '-filter_complex_threads', '0',
-              '-filter_complex', filterComplex,
+              '-filter_complex_script', fcScriptPath,
               '-map', mapVideo,
               ...audioArgs,
               ...enc.args,
@@ -981,10 +1251,15 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (!encodeSucceeded) {
+        const stderrLines = String(lastErr?.stderr || lastErr?.message || '')
+          .split(/\\r?\\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('configuration:') && !l.startsWith('lib') && !l.startsWith('built with'));
+        const tailMsg = stderrLines.slice(-8).join(' | ') || lastErr?.message || 'Không rõ lỗi';
         sendJson(res, 200, {
           ok: false,
           keptProjectCopyPath: clonedProjectDir,
-          error: \`Lỗi xuất video FFmpeg: \${lastErr?.message || 'Không rõ lỗi'}\`,
+          error: \`Lỗi xuất video FFmpeg: \${tailMsg}\`,
         });
         return;
       }

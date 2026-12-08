@@ -170,7 +170,22 @@ export const ThemeTimelineStudioView: React.FC<ThemeTimelineStudioViewProps> = (
   onResolveMissingAssetFile,
   onResolveMissingAssetPath,
 }) => {
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('popup_fx');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => {
+    try {
+      const saved = localStorage.getItem('bebros_studio_inspector_tab_v1');
+      if (saved === 'assets' || saved === 'popup_fx') return saved;
+    } catch {
+      // ignore
+    }
+    return 'popup_fx';
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('bebros_studio_inspector_tab_v1', inspectorTab);
+    } catch {
+      // ignore
+    }
+  }, [inspectorTab]);
   const [selectedTrack, setSelectedTrack] = useState<SelectedTrack>('text');
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(2.8);

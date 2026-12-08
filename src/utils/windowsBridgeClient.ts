@@ -1,13 +1,16 @@
 import {
   AlphaKeyMode,
   AlphaRegionConfig,
+  BatchSettings,
   BridgeHealthInfo,
   ExportFps,
   ExportResolution,
   ExportVideoCodec,
   ExportVideoFormat,
+  FilenameParseRules,
   PopupStyleSnapshot,
   StudioExtraTextLayer,
+  TemplateMappingConfig,
   TimelineAnchorMode,
 } from '../types/studio';
 
@@ -212,4 +215,69 @@ export async function fetchOutputVideoBlobViaBridge(
     throw new Error(`Không tải được tệp từ Windows Bridge (HTTP ${res.status})`);
   }
   return await res.blob();
+}
+
+export interface BridgeWorkspacePresetPayload {
+  updatedAt: number;
+  settings?: Partial<BatchSettings>;
+  mapping?: TemplateMappingConfig;
+  filenameRules?: FilenameParseRules;
+}
+
+export function getBridgeThemeAssetUrl(baseUrl: string, localPath: string): string {
+  const cleanUrl = baseUrl.replace(/\/+$/, '');
+  return `${cleanUrl}/api/theme-asset?path=${encodeURIComponent(localPath)}`;
+}
+
+export async function fetchBridgeThemeAssetAsFile(
+  baseUrl: string,
+  localPath: string,
+  fileName: string
+): Promise<File | null> {
+  try {
+    const res = await fetch(getBridgeThemeAssetUrl(baseUrl, localPath), { method: 'GET' });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return new File([blob], fileName, {
+      type: blob.type || 'application/octet-stream',
+      lastModified: Date.now(),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchWorkspacePresetFromBridge(
+  baseUrl: string
+): Promise<{ ok: boolean; exists?: boolean; preset?: BridgeWorkspacePresetPayload }> {
+  try {
+    const cleanUrl = baseUrl.replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/api/workspace-preset`, { method: 'GET' });
+    if (!res.ok) return { ok: false };
+    return (await res.json()) as {
+      ok: boolean;
+      exists?: boolean;
+      preset?: BridgeWorkspacePresetPayload;
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function saveWorkspacePresetToBridge(
+  baseUrl: string,
+  preset: BridgeWorkspacePresetPayload
+): Promise<{ ok: boolean }> {
+  try {
+    const cleanUrl = baseUrl.replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/api/workspace-preset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(preset),
+    });
+    if (!res.ok) return { ok: false };
+    return (await res.json()) as { ok: boolean };
+  } catch {
+    return { ok: false };
+  }
 }
