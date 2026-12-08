@@ -82,25 +82,26 @@ jobs:
           $pagesUrl = "https://$repoOwner.github.io/$repoName/"
 
           New-Item -ItemType Directory -Path "installer/staging/app" -Force | Out-Null
-          New-Item -ItemType Directory -Path "installer/staging/runtime" -Force | Out-Null
+          New-Item -ItemType Directory -Path "installer/staging/runtime/node" -Force | Out-Null
+          New-Item -ItemType Directory -Path "installer/staging/runtime/ffmpeg/bin" -Force | Out-Null
+          New-Item -ItemType Directory -Path "installer/tmp-runtime" -Force | Out-Null
 
           Copy-Item -Path "dist/*" -Destination "installer/staging/app" -Recurse -Force
           npx tsx scripts/emit-bridge-files.ts "installer/staging" "$pagesUrl"
 
-          # Download Node.js v22.14.0 portable win-x64
+          # Download Node.js v22.14.0 portable win-x64 and extract only node.exe
           curl.exe -fsSL --retry 3 "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip" -o "node-win.zip"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "node-win.zip")) {
             throw "Failed to download Node.js portable archive."
           }
-          7z x "node-win.zip" -o"installer/staging/runtime" -y | Out-Null
+          7z x "node-win.zip" -o"installer/tmp-runtime" -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract node-win.zip." }
-          $nodeDir = Get-ChildItem -Path "installer/staging/runtime" -Directory -Filter "node-*" | Select-Object -First 1
-          if (-not $nodeDir) { throw "Extracted Node.js directory not found." }
-          if (Test-Path "installer/staging/runtime/node") { Remove-Item "installer/staging/runtime/node" -Recurse -Force }
-          Rename-Item -Path $nodeDir.FullName -NewName "node" -Force
+          $nodeExe = Get-ChildItem -Path "installer/tmp-runtime" -Recurse -Filter "node.exe" | Select-Object -First 1
+          if (-not $nodeExe) { throw "Extracted node.exe not found." }
+          Copy-Item -Path $nodeExe.FullName -Destination "installer/staging/runtime/node/node.exe" -Force
           Remove-Item "node-win.zip" -Force
 
-          # Download FFmpeg win-x64 (GitHub BtbN mirror first, gyan.dev fallback)
+          # Download FFmpeg win-x64 (GitHub BtbN mirror first, gyan.dev fallback) and extract only ffmpeg.exe + ffprobe.exe
           curl.exe -fsSL --retry 3 "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -o "ffmpeg-win.zip"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "ffmpeg-win.zip")) {
             Write-Warning "BtbN FFmpeg download failed (exit $LASTEXITCODE), trying gyan.dev fallback..."
@@ -109,13 +110,17 @@ jobs:
               throw "Failed to download FFmpeg archive from all mirrors."
             }
           }
-          7z x "ffmpeg-win.zip" -o"installer/staging/runtime" -y | Out-Null
+          7z x "ffmpeg-win.zip" -o"installer/tmp-runtime" -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract ffmpeg-win.zip." }
-          $ffDir = Get-ChildItem -Path "installer/staging/runtime" -Directory -Filter "ffmpeg-*" | Select-Object -First 1
-          if (-not $ffDir) { throw "Extracted FFmpeg directory not found." }
-          if (Test-Path "installer/staging/runtime/ffmpeg") { Remove-Item "installer/staging/runtime/ffmpeg" -Recurse -Force }
-          Rename-Item -Path $ffDir.FullName -NewName "ffmpeg" -Force
+          $ffmpegExe = Get-ChildItem -Path "installer/tmp-runtime" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path "installer/tmp-runtime" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "Extracted ffmpeg.exe not found." }
+          Copy-Item -Path $ffmpegExe.FullName -Destination "installer/staging/runtime/ffmpeg/bin/ffmpeg.exe" -Force
+          if ($ffprobeExe) {
+            Copy-Item -Path $ffprobeExe.FullName -Destination "installer/staging/runtime/ffmpeg/bin/ffprobe.exe" -Force
+          }
           Remove-Item "ffmpeg-win.zip" -Force
+          Remove-Item "installer/tmp-runtime" -Recurse -Force
 
           # Package portable ZIP installer
           Compress-Archive -Path `
@@ -142,8 +147,11 @@ jobs:
             choco install nsis -y
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
-          & $makensis "installer\windows-installer.nsi"
+          & $makensis "/V3" "installer\windows-installer.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "installer\VideoAutoDesign-Setup.exe")) {
+            throw "NSIS completed without producing installer\VideoAutoDesign-Setup.exe"
+          }
           Move-Item -Path "installer\VideoAutoDesign-Setup.exe" -Destination "VideoAutoDesign-Setup.exe" -Force
 
       - name: Publish to GitHub Releases (latest)

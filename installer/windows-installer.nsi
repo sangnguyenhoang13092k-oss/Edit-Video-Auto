@@ -10,8 +10,8 @@ SetCompressor zlib
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_FINISHPAGE_RUN "$INSTDIR\Mo_Video_Auto_Design_App.bat"
-!insertmacro MUI_FINISHPAGE_RUN_TEXT "Mo Video Auto Design ngay bay gio (Tu dong bat Bridge)"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\Mo_Video_Auto_Design_App.bat"
+!define MUI_FINISHPAGE_RUN_TEXT "Mo Video Auto Design ngay bay gio (Tu dong bat Bridge)"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -23,6 +23,7 @@ Section "Video Auto Design Core" SecMain
 
   ; Dung Bridge cu neu dang chay ngam de ghi de file moi
   nsExec::Exec 'cmd /c taskkill /f /im node.exe /fi "WINDOWTITLE eq Video*" >nul 2>nul'
+  Pop $0
 
   ; Bo dieu khien cuc bo & script chay ngam
   File "staging\bebros-windows-bridge.mjs"
@@ -38,12 +39,15 @@ Section "Video Auto Design Core" SecMain
   ; Node.js & FFmpeg portable (kiem tra luc bien dich bang !if /FileExists)
   !if /FileExists "staging\runtime\node\node.exe"
     SetOutPath "$INSTDIR\runtime\node"
-    File /r "staging\runtime\node\*.*"
+    File "staging\runtime\node\node.exe"
   !endif
 
   !if /FileExists "staging\runtime\ffmpeg\bin\ffmpeg.exe"
-    SetOutPath "$INSTDIR\runtime\ffmpeg"
-    File /r "staging\runtime\ffmpeg\*.*"
+    SetOutPath "$INSTDIR\runtime\ffmpeg\bin"
+    File "staging\runtime\ffmpeg\bin\ffmpeg.exe"
+    !if /FileExists "staging\runtime\ffmpeg\bin\ffprobe.exe"
+      File "staging\runtime\ffmpeg\bin\ffprobe.exe"
+    !endif
   !endif
 
   ; Tu dong khoi dong Bridge chay ngam khi mo Windows
@@ -65,10 +69,12 @@ Section "Video Auto Design Core" SecMain
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoAutoDesign" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 
   ; Khoi dong Bridge ngam ngay sau khi cai
-  Exec '"wscript.exe" //B "$INSTDIR\Chay_Bridge_An.vbs"'
+  Exec '"$SYSDIR\wscript.exe" //B "$INSTDIR\Chay_Bridge_An.vbs"'
 SectionEnd
 
 Section "Uninstall"
+  nsExec::Exec 'cmd /c taskkill /f /im node.exe /fi "WINDOWTITLE eq Video*" >nul 2>nul'
+  Pop $0
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "VideoAutoDesignBridge"
   DeleteRegKey HKCU "Software\Classes\bebros"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoAutoDesign"
