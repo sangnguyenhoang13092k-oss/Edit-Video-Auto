@@ -29,23 +29,28 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
-
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+        run: npm install --legacy-peer-deps
 
       - name: Build web app (relative GitHub Pages base)
         run: npm run build
 
+      - name: Setup GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+        continue-on-error: true
+
       - name: Upload GitHub Pages artifact
+        if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: './dist'
 
       - name: Deploy to GitHub Pages
+        if: steps.pages.outcome == 'success'
         id: deployment
         uses: actions/deploy-pages@v4
 
@@ -62,7 +67,7 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build offline web bundle
         run: npm run build
@@ -71,38 +76,80 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $repoFull = "${{ github.repository }}"
+          $repoOwner = "${{ github.repository_owner }}"
+          $repoName = ($repoFull -split '/')[1]
+          $pagesUrl = "https://$repoOwner.github.io/$repoName/"
+
           New-Item -ItemType Directory -Path "installer/staging/app" -Force | Out-Null
           New-Item -ItemType Directory -Path "installer/staging/runtime" -Force | Out-Null
 
           Copy-Item -Path "dist/*" -Destination "installer/staging/app" -Recurse -Force
-          npx tsx scripts/emit-bridge-files.ts "installer/staging" "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
+          npx tsx scripts/emit-bridge-files.ts "installer/staging" "$pagesUrl"
 
           # Download Node.js v22.14.0 portable win-x64
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          Invoke-WebRequest -Uri "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip" -OutFile "node-win.zip" -UseBasicParsing
-          Expand-Archive -Path "node-win.zip" -DestinationPath "installer/staging/runtime" -Force
+          curl.exe -fsSL --retry 3 "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip" -o "node-win.zip"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "node-win.zip")) {
+            throw "Failed to download Node.js portable archive."
+          }
+          7z x "node-win.zip" -o"installer/staging/runtime" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract node-win.zip." }
           $nodeDir = Get-ChildItem -Path "installer/staging/runtime" -Directory -Filter "node-*" | Select-Object -First 1
+          if (-not $nodeDir) { throw "Extracted Node.js directory not found." }
+          if (Test-Path "installer/staging/runtime/node") { Remove-Item "installer/staging/runtime/node" -Recurse -Force }
           Rename-Item -Path $nodeDir.FullName -NewName "node" -Force
           Remove-Item "node-win.zip" -Force
 
-          # Download FFmpeg Essentials win-x64
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg-win.zip" -UseBasicParsing
-          Expand-Archive -Path "ffmpeg-win.zip" -DestinationPath "installer/staging/runtime" -Force
+          # Download FFmpeg win-x64 (GitHub BtbN mirror first, gyan.dev fallback)
+          curl.exe -fsSL --retry 3 "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -o "ffmpeg-win.zip"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "ffmpeg-win.zip")) {
+            Write-Warning "BtbN FFmpeg download failed (exit $LASTEXITCODE), trying gyan.dev fallback..."
+            curl.exe -fsSL --retry 3 -A "Mozilla/5.0" "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -o "ffmpeg-win.zip"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "ffmpeg-win.zip")) {
+              throw "Failed to download FFmpeg archive from all mirrors."
+            }
+          }
+          7z x "ffmpeg-win.zip" -o"installer/staging/runtime" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract ffmpeg-win.zip." }
           $ffDir = Get-ChildItem -Path "installer/staging/runtime" -Directory -Filter "ffmpeg-*" | Select-Object -First 1
+          if (-not $ffDir) { throw "Extracted FFmpeg directory not found." }
+          if (Test-Path "installer/staging/runtime/ffmpeg") { Remove-Item "installer/staging/runtime/ffmpeg" -Recurse -Force }
           Rename-Item -Path $ffDir.FullName -NewName "ffmpeg" -Force
           Remove-Item "ffmpeg-win.zip" -Force
 
-          # Also create portable ZIP package (without bundling 100MB runtime inside zip if separate, or light zip + full exe)
-          Compress-Archive -Path "installer/staging/bebros-windows-bridge.mjs", "installer/staging/Chay_Trinh_Dieu_Khien.bat", "installer/staging/Chay_Bridge_An.vbs", "installer/staging/Mo_Video_Auto_Design_App.bat", "installer/staging/Cai_Dat_App_Windows.bat", "installer/staging/install.ps1", "installer/staging/Huong_Dan_Cai_Dat_Offline.txt", "installer/staging/app" -DestinationPath "Video-Auto-Design-Windows-App.zip" -Force
+          # Package portable ZIP installer
+          Compress-Archive -Path `
+            "installer/staging/bebros-windows-bridge.mjs", `
+            "installer/staging/Chay_Trinh_Dieu_Khien.bat", `
+            "installer/staging/Chay_Bridge_An.vbs", `
+            "installer/staging/Mo_Video_Auto_Design_App.bat", `
+            "installer/staging/Cai_Dat_App_Windows.bat", `
+            "installer/staging/install.ps1", `
+            "installer/staging/Huong_Dan_Cai_Dat_Offline.txt", `
+            "installer/staging/app" `
+            -DestinationPath "Video-Auto-Design-Windows-App.zip" -Force
 
       - name: Compile VideoAutoDesign-Setup.exe with NSIS
-        shell: cmd
+        shell: pwsh
         run: |
-          makensis installer\windows-installer.nsi
-          move /y installer\VideoAutoDesign-Setup.exe VideoAutoDesign-Setup.exe
+          $ErrorActionPreference = 'Stop'
+          $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
+          $makensis = if ($makensisCmd) { $makensisCmd.Source } else { "" }
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          & $makensis "installer\windows-installer.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item -Path "installer\VideoAutoDesign-Setup.exe" -Destination "VideoAutoDesign-Setup.exe" -Force
 
       - name: Publish to GitHub Releases (latest)
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Video Auto Design v1.0.${{ github.run_number }} (Windows EXE & Offline App)

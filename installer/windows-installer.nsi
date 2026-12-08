@@ -4,7 +4,7 @@ Name "Video Auto Design"
 OutFile "VideoAutoDesign-Setup.exe"
 InstallDir "$LOCALAPPDATA\VideoAutoDesign"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor zlib
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
@@ -21,48 +21,50 @@ SetCompressor /SOLID lzma
 Section "Video Auto Design Core" SecMain
   SetOutPath "$INSTDIR"
 
-  ; Dừng Bridge cũ nếu đang chạy ngầm để ghi đè file mới sạch sẽ
-  nsExec::ExecToLog 'cmd /c taskkill /f /im node.exe /fi "WINDOWTITLE eq Video*" >nul 2>nul'
+  ; Dung Bridge cu neu dang chay ngam de ghi de file moi
+  nsExec::Exec 'cmd /c taskkill /f /im node.exe /fi "WINDOWTITLE eq Video*" >nul 2>nul'
 
-  ; Bộ điều khiển cục bộ & script chạy ngầm
+  ; Bo dieu khien cuc bo & script chay ngam
   File "staging\bebros-windows-bridge.mjs"
   File "staging\Chay_Trinh_Dieu_Khien.bat"
   File "staging\Chay_Bridge_An.vbs"
   File "staging\Mo_Video_Auto_Design_App.bat"
   File "staging\Huong_Dan_Cai_Dat_Offline.txt"
 
-  ; Ứng dụng web Offline đã đóng gói từ dist/
+  ; Ung dung web Offline da dong goi tu dist/
   SetOutPath "$INSTDIR\app"
   File /r "staging\app\*.*"
 
-  ; Node.js & FFmpeg portable (nếu đã đính kèm trong staging\runtime)
-  IfFileExists "staging\runtime\node\node.exe" 0 +3
+  ; Node.js & FFmpeg portable (kiem tra luc bien dich bang !if /FileExists)
+  !if /FileExists "staging\runtime\node\node.exe"
     SetOutPath "$INSTDIR\runtime\node"
     File /r "staging\runtime\node\*.*"
+  !endif
 
-  IfFileExists "staging\runtime\ffmpeg\bin\ffmpeg.exe" 0 +3
+  !if /FileExists "staging\runtime\ffmpeg\bin\ffmpeg.exe"
     SetOutPath "$INSTDIR\runtime\ffmpeg"
     File /r "staging\runtime\ffmpeg\*.*"
+  !endif
 
-  ; Tự động khởi động Bridge chạy ngầm khi mở Windows
+  ; Tu dong khoi dong Bridge chay ngam khi mo Windows
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "VideoAutoDesignBridge" 'wscript.exe //B "$INSTDIR\Chay_Bridge_An.vbs"'
 
-  ; Đăng ký giao thức bebros:// để đánh thức Bridge từ trình duyệt
+  ; Dang ky giao thuc bebros:// de danh thuc Bridge tu trinh duyet
   WriteRegStr HKCU "Software\Classes\bebros" "" "URL:Video Auto Design Bridge Protocol"
   WriteRegStr HKCU "Software\Classes\bebros" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\bebros\shell\open\command" "" 'wscript.exe //B "$INSTDIR\Chay_Bridge_An.vbs"'
 
-  ; Tạo Shortcut ngoài Desktop & Start Menu
+  ; Tao Shortcut ngoai Desktop & Start Menu
   SetOutPath "$INSTDIR"
   CreateShortCut "$DESKTOP\Video Auto Design.lnk" "$INSTDIR\Mo_Video_Auto_Design_App.bat" "" "" 0 SW_SHOWMINIMIZED "" "Video Auto Design Offline & Auto Bridge"
   CreateShortCut "$SMPROGRAMS\Video Auto Design.lnk" "$INSTDIR\Mo_Video_Auto_Design_App.bat" "" "" 0 SW_SHOWMINIMIZED "" "Video Auto Design Offline & Auto Bridge"
 
-  ; Ghi Uninstaller & thông tin gỡ cài đặt
+  ; Ghi Uninstaller & thong tin go cai dat
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoAutoDesign" "DisplayName" "Video Auto Design"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoAutoDesign" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 
-  ; Khởi động Bridge ngầm ngay sau khi cài
+  ; Khoi dong Bridge ngam ngay sau khi cai
   Exec '"wscript.exe" //B "$INSTDIR\Chay_Bridge_An.vbs"'
 SectionEnd
 
