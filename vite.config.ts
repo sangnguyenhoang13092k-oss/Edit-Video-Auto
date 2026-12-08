@@ -7,6 +7,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -20,7 +21,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: './',
           name: 'Video Auto Design',
           short_name: 'VideoAuto',
           description:
@@ -28,23 +29,23 @@ export default defineConfig(() => {
           theme_color: '#EA580C',
           background_color: '#F8FAFC',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -93,7 +94,7 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ and generates offline-manifest.json for the .exe offline bundler.
+      // Copies src/assets, writes 404.html (GitHub Pages SPA fallback), and emits offline-manifest.json.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -108,6 +109,11 @@ export default defineConfig(() => {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
           if (fs.existsSync(distDir)) {
+            const indexHtml = path.join(distDir, 'index.html');
+            const notFoundHtml = path.join(distDir, '404.html');
+            if (fs.existsSync(indexHtml)) {
+              fs.copyFileSync(indexHtml, notFoundHtml);
+            }
             const manifestFiles: string[] = [];
             const walk = (dir: string, relBase = '') => {
               for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
@@ -117,6 +123,7 @@ export default defineConfig(() => {
                   walk(full, rel);
                 } else if (
                   entry.name !== 'offline-manifest.json' &&
+                  entry.name !== '404.html' &&
                   !entry.name.endsWith('.map')
                 ) {
                   manifestFiles.push(rel);

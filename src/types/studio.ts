@@ -363,6 +363,7 @@ export interface BatchSettings {
   resolution: ExportResolution;
   fps: ExportFps;
   localAgentUrl: string;
+  githubRepo?: string;
 }
 
 export type BridgeConnectionState = 'checking' | 'connected' | 'disconnected';

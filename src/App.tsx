@@ -71,6 +71,7 @@ import {
   saveWorkspaceToFirestore,
   StudioAssetRoleKey,
 } from './utils/storagePersistence';
+import { detectGitHubRepoFromLocation } from './utils/githubIntegration';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -228,6 +229,7 @@ function createDefaultAssetForRole(
 }
 
 function loadSavedSettings(): BatchSettings {
+  const detectedRepo = detectGitHubRepoFromLocation();
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (raw) {
@@ -235,6 +237,7 @@ function loadSavedSettings(): BatchSettings {
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        githubRepo: parsed.githubRepo || detectedRepo || '',
         format: ['mp4', 'mov', 'mkv', 'webm'].includes(String(parsed.format))
           ? (parsed.format as BatchSettings['format'])
           : DEFAULT_SETTINGS.format,
@@ -252,7 +255,10 @@ function loadSavedSettings(): BatchSettings {
   } catch {
     // ignore storage errors
   }
-  return DEFAULT_SETTINGS;
+  return {
+    ...DEFAULT_SETTINGS,
+    githubRepo: detectedRepo || '',
+  };
 }
 
 function loadSavedMapping(): TemplateMappingConfig {

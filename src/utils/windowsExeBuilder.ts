@@ -445,7 +445,7 @@ function shiftZipOffsetsForPeOverlay(zipBytes: Uint8Array, stubByteLen: number):
   return copy;
 }
 
-async function collectOfflineAppFiles(
+export async function collectOfflineAppFiles(
   zip: JSZip,
   onProgress?: (msg: string) => void
 ): Promise<number> {
@@ -453,9 +453,15 @@ async function collectOfflineAppFiles(
     return 0;
   }
 
+  const baseHref = typeof document !== 'undefined' ? document.baseURI : window.location.href;
+  const resolveUrl = (rel: string) => {
+    const cleaned = rel.replace(/^\/+/, '');
+    return new URL(cleaned, baseHref).toString();
+  };
+
   const embedded = new Set<string>();
   const addFile = (relPath: string, data: ArrayBuffer) => {
-    const cleanRel = relPath.replace(/^\/+/, '');
+    const cleanRel = relPath.replace(/^\.?\//, '').replace(/^\/+/, '');
     if (!cleanRel || embedded.has(cleanRel)) return;
     zip.file(`app/${cleanRel}`, data);
     embedded.add(cleanRel);
@@ -463,7 +469,7 @@ async function collectOfflineAppFiles(
 
   // 1. Ưu tiên đọc offline-manifest.json sinh ra khi npm run build
   try {
-    const manRes = await fetch('/offline-manifest.json', { cache: 'no-store' });
+    const manRes = await fetch(resolveUrl('offline-manifest.json'), { cache: 'no-store' });
     const ct = manRes.headers.get('content-type') || '';
     if (manRes.ok && ct.includes('json')) {
       const files = (await manRes.json()) as string[];
@@ -471,7 +477,7 @@ async function collectOfflineAppFiles(
         onProgress?.(`Đang nhúng ${files.length} tệp ứng dụng Offline...`);
         for (const rel of files) {
           try {
-            const assetRes = await fetch(`/${rel.replace(/^\/+/, '')}`);
+            const assetRes = await fetch(resolveUrl(rel));
             if (assetRes.ok) {
               addFile(rel, await assetRes.arrayBuffer());
             }
@@ -490,7 +496,7 @@ async function collectOfflineAppFiles(
 
   // 2. Fallback: Kiểm tra index.html xem có phải bản production build hay không
   try {
-    const idxRes = await fetch('/index.html');
+    const idxRes = await fetch(resolveUrl('index.html'));
     if (idxRes.ok) {
       const html = await idxRes.text();
       const isCompiledProd =
@@ -499,20 +505,23 @@ async function collectOfflineAppFiles(
         addFile('index.html', new TextEncoder().encode(html).buffer);
 
         const attrMatches = Array.from(
-          html.matchAll(/(?:src|href)=["'](\/[^"']+)["']/gi)
-        ).map((m) => m[1]);
+          html.matchAll(/(?:src|href)=["']((?:\.?\/)?[^"']+)["']/gi)
+        )
+          .map((m) => m[1])
+          .filter((p) => !p.startsWith('http://') && !p.startsWith('https://') && !p.startsWith('data:'));
+
         const staticExtras = [
-          '/manifest.webmanifest',
-          '/icon.svg',
-          '/apple-touch-icon.png',
-          '/pwa-192x192.png',
-          '/pwa-512x512.png',
-          '/pwa-maskable-512x512.png',
+          'manifest.webmanifest',
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
           ...attrMatches,
         ];
         for (const urlPath of staticExtras) {
           try {
-            const r = await fetch(urlPath);
+            const r = await fetch(resolveUrl(urlPath));
             if (r.ok) {
               addFile(urlPath, await r.arrayBuffer());
             }
@@ -530,13 +539,18 @@ async function collectOfflineAppFiles(
   if ('caches' in window) {
     try {
       const keys = await window.caches.keys();
+      const basePathPrefix = new URL(baseHref).pathname.replace(/\/[^/]*$/, '/');
       for (const key of keys) {
         const cache = await window.caches.open(key);
         const reqs = await cache.keys();
         for (const req of reqs) {
           const u = new URL(req.url);
           if (u.origin !== window.location.origin) continue;
-          const rel = u.pathname === '/' ? 'index.html' : u.pathname.replace(/^\/+/, '');
+          let rel = u.pathname;
+          if (basePathPrefix !== '/' && rel.startsWith(basePathPrefix)) {
+            rel = rel.slice(basePathPrefix.length);
+          }
+          rel = rel === '' || rel === '/' ? 'index.html' : rel.replace(/^\/+/, '');
           if (embedded.has(rel)) continue;
           const matched = await cache.match(req);
           if (matched && matched.ok) {

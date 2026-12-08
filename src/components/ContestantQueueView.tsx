@@ -16,8 +16,11 @@ import {
   ArrowUp,
   ArrowDown,
   RotateCw,
+  Play,
+  X,
 } from 'lucide-react';
 import { ContestantItem, ContestantStatus } from '../types/studio';
+import HERO_BANNER_IMAGE from '../assets/images/studio_editing_hero_banner_1796631052283.jpg';
 
 interface ContestantQueueViewProps {
   contestants: ContestantItem[];
@@ -70,8 +73,6 @@ function compareStringsNatural(a: string, b: string, desc: boolean): number {
   const cmp = VI_COLLATOR.compare(va, vb);
   return desc ? -cmp : cmp;
 }
-
-const HERO_BANNER_IMAGE = '/src/assets/images/studio_editing_hero_banner_1796631052283.jpg';
 
 function formatDuration(sec: number): string {
   if (!sec || sec <= 0) return '0:00';
@@ -159,6 +160,7 @@ export const ContestantQueueView: React.FC<ContestantQueueViewProps> = ({
   const [selectedBang, setSelectedBang] = useState<string>('all');
   const [sortOption, setSortOption] = useState<SortOption>('default');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [previewVideoItem, setPreviewVideoItem] = useState<ContestantItem | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
 
@@ -814,15 +816,26 @@ export const ContestantQueueView: React.FC<ContestantQueueViewProps> = ({
                             </button>
                           )}
                           {item.exportedBlobUrl && (
-                            <a
-                              href={item.exportedBlobUrl}
-                              download={`${item.baseName}.${item.exportedExt || defaultExportFormat}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-orange-700 hover:bg-orange-50 rounded-md transition-colors"
-                              title="Tải video đã xuất thử"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              Tải video
-                            </a>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewVideoItem(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors whitespace-nowrap"
+                                title="Xem trực tiếp video đã xuất trên web"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                Xem
+                              </button>
+                              <a
+                                href={item.exportedBlobUrl}
+                                download={`${item.baseName}.${item.exportedExt || defaultExportFormat}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-orange-700 hover:bg-orange-50 rounded-md transition-colors whitespace-nowrap"
+                                title="Tải video đã xuất"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Tải video
+                              </a>
+                            </>
                           )}
                           <button
                             type="button"
@@ -841,6 +854,57 @@ export const ContestantQueueView: React.FC<ContestantQueueViewProps> = ({
           </div>
         )}
       </div>
+
+      {previewVideoItem && previewVideoItem.exportedBlobUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+          onClick={() => setPreviewVideoItem(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl max-w-4xl w-full overflow-hidden shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-slate-900 truncate">
+                  {previewVideoItem.hoTen || previewVideoItem.baseName}
+                </div>
+                <div className="text-xs text-slate-500 font-mono truncate">
+                  {previewVideoItem.baseName}.{previewVideoItem.exportedExt || defaultExportFormat}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewVideoItem.exportedBlobUrl}
+                  download={`${previewVideoItem.baseName}.${previewVideoItem.exportedExt || defaultExportFormat}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Tải xuống
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewVideoItem(null)}
+                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                  aria-label="Đóng xem trước"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="bg-black flex items-center justify-center max-h-[75vh]">
+              <video
+                key={previewVideoItem.exportedBlobUrl}
+                src={previewVideoItem.exportedBlobUrl}
+                controls
+                autoPlay
+                playsInline
+                className="w-full max-h-[75vh] object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

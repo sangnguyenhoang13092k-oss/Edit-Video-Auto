@@ -1192,6 +1192,17 @@ if ($exePath -and (Test-Path $exePath)) {
   }
 }
 
+# 1b. Neu giai nen tu goi .zip thi chep thu muc app/ di kem vao $installDir\app
+$localAppSrc = if ($PSScriptRoot) { Join-Path $PSScriptRoot "app" } else { Join-Path (Get-Location) "app" }
+if (Test-Path (Join-Path $localAppSrc "index.html")) {
+  $localAppDest = Join-Path $installDir "app"
+  Write-Host "  -> Dang chep giao dien Offline vao $localAppDest ..."
+  Copy-Item -Path $localAppSrc -Destination $installDir -Recurse -Force
+}
+
+# Go chan Zone.Identifier neu tep duoc tai tu Internet
+Get-ChildItem -Path $installDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+
 # 2. Tu dong kiem tra / cai dat Node.js portable neu may chua co
 Write-Host "[2/5] Dang kiem tra Node.js runtime..."
 $nodeBin = $null
@@ -1305,6 +1316,10 @@ copy /y "%SRC_DIR%bebros-windows-bridge.mjs" "%INSTALL_DIR%\\bebros-windows-brid
 copy /y "%SRC_DIR%Chay_Trinh_Dieu_Khien.bat" "%INSTALL_DIR%\\Chay_Trinh_Dieu_Khien.bat" >nul
 copy /y "%SRC_DIR%Mo_Video_Auto_Design_App.bat" "%INSTALL_DIR%\\Mo_Video_Auto_Design_App.bat" >nul
 if exist "%SRC_DIR%Chay_Bridge_An.vbs" copy /y "%SRC_DIR%Chay_Bridge_An.vbs" "%INSTALL_DIR%\\Chay_Bridge_An.vbs" >nul
+if exist "%SRC_DIR%app\\index.html" (
+  if not exist "%INSTALL_DIR%\\app" mkdir "%INSTALL_DIR%\\app"
+  xcopy /e /i /y "%SRC_DIR%app" "%INSTALL_DIR%\\app" >nul
+)
 if exist "%SRC_DIR%install.ps1" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC_DIR%install.ps1"
   exit /b 0
@@ -1316,16 +1331,18 @@ exit /b 0
 }
 
 export function generateWindowsOfflineReadme(appUrl: string): string {
-  return `VIDEO AUTO DESIGN — HƯỚNG DẪN CÀI ĐẶT FILE .EXE & TỰ ĐỘNG KẾT NỐI
-=======================================================================
+  return `VIDEO AUTO DESIGN — HƯỚNG DẪN CÀI ĐẶT & TỰ ĐỘNG KẾT NỐI
+============================================================
 
-1. Bấm đúp trực tiếp file VideoAutoDesign-Setup.exe vừa tải về trên Windows 10/11.
-   (Nếu Windows SmartScreen hiện thông báo bảo mật với tệp tải từ trình duyệt: bấm "More info" -> "Run anyway".)
-2. Bộ cài tự động hoàn toàn:
-   - Giải nén ứng dụng Offline + Trình điều khiển FFmpeg Bridge vào %LOCALAPPDATA%\\VideoAutoDesign
-   - Tự cài đặt Node.js & FFmpeg portable nếu máy chưa có sẵn
-   - Tự đăng ký khởi động ngầm Bridge khi mở Windows & tự kết nối với ứng dụng
-   - Tạo biểu tượng "Video Auto Design" ngoài màn hình Desktop và Start Menu
-3. Từ lần sau, chỉ cần mở biểu tượng "Video Auto Design" ngoài Desktop (chạy cả khi không có Internet tại ${appUrl} hoặc http://127.0.0.1:47821/).
+CÁCH 1 — TẢI FILE .EXE CHUẨN TỪ GITHUB RELEASES (KHUYÊN DÙNG):
+1. Đẩy mã nguồn lên GitHub hoặc mở mục GitHub Releases của kho dự án.
+2. GitHub Actions tự động biên dịch file cài đặt chuẩn NSIS: VideoAutoDesign-Setup.exe (tích hợp sẵn Offline App + Node.js + FFmpeg).
+3. Bấm đúp VideoAutoDesign-Setup.exe để cài đặt tự động.
+
+CÁCH 2 — CÀI TỪ GÓI .ZIP TRỰC TIẾP:
+1. Giải nén toàn bộ tệp trong gói .zip vào một thư mục.
+2. Bấm đúp tệp Cai_Dat_App_Windows.bat.
+3. Hệ thống tự sao chép toàn bộ giao diện Offline + Trình điều khiển vào %LOCALAPPDATA%\\VideoAutoDesign, tự tải Node.js & FFmpeg nếu thiếu, bật chạy ngầm khi mở máy và tạo Shortcut "Video Auto Design" ngoài Desktop.
+4. Truy cập ứng dụng ngay cả khi mất mạng tại http://127.0.0.1:47821/ hoặc ${appUrl}.
 `;
 }

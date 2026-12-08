@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import JSZip from 'jszip';
 import {
   Wifi,
@@ -15,6 +15,8 @@ import {
   Cpu,
   Play,
   ChevronDown,
+  Globe,
+  GitBranch,
 } from 'lucide-react';
 import {
   BatchSettings,
@@ -30,7 +32,16 @@ import {
   generateWindowsOfflineReadme,
   generateWindowsOneClickInstallerBatch,
 } from '../utils/windowsAgentScript';
-import { buildWindowsInstallerExe } from '../utils/windowsExeBuilder';
+import { collectOfflineAppFiles } from '../utils/windowsExeBuilder';
+import {
+  detectGitHubRepoFromLocation,
+  fetchLatestGitHubRelease,
+  getGitHubActionsUrl,
+  getGitHubPagesUrl,
+  getGitHubReleasesPageUrl,
+  GitHubReleaseInfo,
+  normalizeGitHubRepo,
+} from '../utils/githubIntegration';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { StudioSubBanner } from './StudioSubBanner';
@@ -63,6 +74,11 @@ function downloadTextFile(filename: string, content: string, crlf = false) {
   triggerBlobDownload(filename, new Blob([payload], { type: 'text/plain;charset=utf-8' }));
 }
 
+function formatFileSizeMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return '—';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
   settings,
   bridgeState,
@@ -73,10 +89,15 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
   const [swReady, setSwReady] = useState(false);
-  const [isPackagingExe, setIsPackagingExe] = useState(false);
   const [isPackagingZip, setIsPackagingZip] = useState(false);
-  const [packagingNote, setPackagingNote] = useState<string>('');
-  const [exeError, setExeError] = useState<string>('');
+  const [zipNote, setZipNote] = useState('');
+
+  const [repoInput, setRepoInput] = useState(
+    () => settings.githubRepo || detectGitHubRepoFromLocation() || ''
+  );
+  const [ghLoading, setGhLoading] = useState(false);
+  const [ghRelease, setGhRelease] = useState<GitHubReleaseInfo | null>(null);
+  const [ghError, setGhError] = useState('');
 
   const appUrl =
     typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:47821';
@@ -99,34 +120,50 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
     };
   }, []);
 
-  const handleDownloadWindowsExe = async () => {
-    if (isPackagingExe) return;
-    setIsPackagingExe(true);
-    setExeError('');
-    setPackagingNote('Đang khởi tạo bộ cài đặt .exe...');
-    try {
-      const result = await buildWindowsInstallerExe({
-        appUrl,
-        includeOfflineApp: true,
-        onProgress: (msg) => setPackagingNote(msg),
-      });
-      triggerBlobDownload(result.fileName, result.blob);
-      setPackagingNote(
-        result.embeddedAppFileCount > 0
-          ? `Đã tạo ${result.fileName} kèm ${result.embeddedAppFileCount} tệp ứng dụng Offline.`
-          : `Đã tạo ${result.fileName}. Bấm chạy tệp vừa tải để cài tự động lên Windows.`
-      );
-    } catch (err) {
-      setExeError(err instanceof Error ? err.message : 'Không thể đóng gói tệp .exe.');
-      setPackagingNote('');
-    } finally {
-      setIsPackagingExe(false);
+  const handleFetchGitHubRelease = useCallback(
+    async (rawRepo: string) => {
+      const normalized = normalizeGitHubRepo(rawRepo);
+      if (normalized !== settings.githubRepo) {
+        onUpdateSettings({ githubRepo: normalized });
+      }
+      if (!normalized || !normalized.includes('/')) {
+        setGhRelease(null);
+        setGhError('Nhập tên kho GitHub (dạng owner/repo hoặc dán URL GitHub) để lấy file .exe.');
+        return;
+      }
+
+      setGhLoading(true);
+      setGhError('');
+      try {
+        const res = await fetchLatestGitHubRelease(normalized);
+        if (res.ok && res.release) {
+          setGhRelease(res.release);
+          setGhError('');
+        } else {
+          setGhRelease(null);
+          setGhError(res.error || 'Chưa tìm thấy bản phát hành trên GitHub.');
+        }
+      } finally {
+        setGhLoading(false);
+      }
+    },
+    [onUpdateSettings, settings.githubRepo]
+  );
+
+  useEffect(() => {
+    const initialRepo = settings.githubRepo || detectGitHubRepoFromLocation();
+    if (initialRepo && initialRepo.includes('/')) {
+      setRepoInput(initialRepo);
+      void handleFetchGitHubRelease(initialRepo);
     }
-  };
+    // Chỉ tự kiểm tra khi mở tab nếu đã có repo
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleDownloadWindowsInstallerZip = async () => {
     if (isPackagingZip) return;
     setIsPackagingZip(true);
+    setZipNote('Đang đóng gói bộ cài Windows & ứng dụng Offline...');
     try {
       const zip = new JSZip();
       zip.file('install.ps1', toWindowsCRLF(generateWindowsInstallPowerShell(appUrl)));
@@ -137,13 +174,21 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
       zip.file('Chay_Bridge_An.vbs', toWindowsCRLF(generateWindowsHiddenBridgeVbs()));
       zip.file('Huong_Dan_Cai_Dat_Offline.txt', toWindowsCRLF(generateWindowsOfflineReadme(appUrl)));
 
+      const embeddedCount = await collectOfflineAppFiles(zip, (msg) => setZipNote(msg));
       const blob = await zip.generateAsync({ type: 'blob' });
       triggerBlobDownload('Video-Auto-Design-Windows-App.zip', blob);
+      setZipNote(
+        embeddedCount > 0
+          ? `Đã tải gói cài đặt kèm ${embeddedCount} tệp Offline. Giải nén và bấm đúp Cai_Dat_App_Windows.bat.`
+          : 'Đã tải gói cài đặt. Giải nén và bấm đúp Cai_Dat_App_Windows.bat để cài tự động.'
+      );
     } finally {
       setIsPackagingZip(false);
     }
   };
 
+  const normalizedRepo = normalizeGitHubRepo(repoInput);
+  const hasValidRepo = normalizedRepo.includes('/');
   const gpuSummary =
     bridgeHealth?.gpuEncoders && bridgeHealth.gpuEncoders.length > 0
       ? bridgeHealth.gpuEncoders.join(', ')
@@ -154,9 +199,9 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
       <StudioSubBanner
-        kicker="Windows Desktop & Chế Độ Offline"
-        title="Bộ cài đặt Video Auto Design (.exe) & Tự động kết nối"
-        description="Tải 1 tệp .exe duy nhất để cài thành ứng dụng Windows chạy Offline hoàn toàn, tự cài FFmpeg/Node.js, tự bật trình điều khiển ngầm và tự động kết nối mỗi khi mở máy."
+        kicker="GitHub Releases · Windows Offline & Auto-Bridge"
+        title="Cài đặt từ GitHub Releases (.exe) & Triển khai Web"
+        description="Kết nối trực tiếp với kho GitHub để tải file cài đặt chuẩn NSIS VideoAutoDesign-Setup.exe (kèm Node.js, FFmpeg và bản Offline), hoặc tải gói cài đặt .zip sử dụng ngay trên Windows 10/11."
         metaText={`Cổng cục bộ: ${settings.localAgentUrl} · ${
           bridgeState === 'connected' ? 'Bridge đã tự kết nối' : 'Đang tự dò Bridge ngầm'
         }`}
@@ -168,22 +213,22 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${bridgeState === 'checking' ? 'animate-spin' : ''}`} />
-            Kiểm tra ngay
+            Kiểm tra Bridge
           </button>
         }
       />
 
-      {/* Bộ cài 1 file .exe duy nhất + PWA */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+      {/* Phần 1: Tích hợp tải file .exe trực tiếp trên GitHub Releases */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-3 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
-            <Package className="w-5 h-5 text-orange-600 shrink-0" />
+            <GitBranch className="w-5 h-5 text-orange-600 shrink-0" />
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Cài đặt hoàn chỉnh lên máy tính Windows 10/11
+                Tải bộ cài Windows (.exe) từ GitHub Releases
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Không cần thao tác dòng lệnh thủ công — bấm 1 file cài đặt duy nhất để sử dụng trọn bộ.
+                Khi đẩy dự án lên GitHub, GitHub Actions tự động biên dịch file <span className="font-mono font-semibold text-slate-700">VideoAutoDesign-Setup.exe</span> chuẩn Windows và xuất Web lên GitHub Pages không lỗi đường dẫn.
               </p>
             </div>
           </div>
@@ -199,73 +244,203 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-          {/* Anchor chính: Bộ cài .exe duy nhất */}
-          <div className="lg:col-span-3 p-5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Bộ cài tự động 1-Click (.exe) — Chạy Offline & Auto-Bridge
-                </h3>
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Tệp <span className="font-mono font-semibold text-slate-900">VideoAutoDesign-Setup.exe</span> tự động giải nén ứng dụng vào máy, cài đặt Node.js &amp; FFmpeg (hỗ trợ GPU NVENC/QSV/AMF nếu có), bật Bridge chạy ngầm khi khởi động Windows, tạo shortcut ngoài Desktop và tự kết nối không cần thao tác tay.
-              </p>
+        <div className="flex flex-wrap items-end gap-2.5">
+          <div className="flex-1 min-w-[260px]">
+            <label className="block text-xs font-semibold text-slate-700 mb-1" htmlFor="github-repo-input">
+              Kho lưu trữ GitHub của bạn (<span className="font-mono">owner/repo</span> hoặc dán URL)
+            </label>
+            <input
+              id="github-repo-input"
+              type="text"
+              value={repoInput}
+              onChange={(e) => setRepoInput(e.target.value)}
+              placeholder="Ví dụ: sangnguyen/video-auto-design hoặc https://github.com/..."
+              className="w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-orange-600"
+            />
+          </div>
 
-              {packagingNote && (
-                <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 font-medium tabular-nums">
-                  {packagingNote}
-                </div>
+          <button
+            type="button"
+            onClick={() => {
+              void handleFetchGitHubRelease(repoInput);
+            }}
+            disabled={ghLoading}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded-lg transition-colors whitespace-nowrap shrink-0 h-[38px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${ghLoading ? 'animate-spin' : ''}`} />
+            {ghLoading ? 'Đang lấy từ GitHub...' : 'Lấy file tải trên GitHub'}
+          </button>
+
+          {hasValidRepo && (
+            <a
+              href={getGitHubPagesUrl(normalizedRepo)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 h-[38px]"
+              title="Mở trang web đã xuất trên GitHub Pages"
+            >
+              <Globe className="w-3.5 h-3.5 text-orange-600" />
+              Mở Web GitHub Pages
+            </a>
+          )}
+        </div>
+
+        {ghRelease ? (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-slate-900">
+                Bản phát hành: <span className="font-mono text-orange-700">{ghRelease.tagName}</span>
+                {ghRelease.releaseName && ghRelease.releaseName !== ghRelease.tagName
+                  ? ` · ${ghRelease.releaseName}`
+                  : ''}
+              </div>
+              <a
+                href={ghRelease.htmlUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium"
+              >
+                Xem trên GitHub Releases
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {ghRelease.exeAsset ? (
+                <a
+                  href={ghRelease.exeAsset.browserDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors whitespace-nowrap tabular-nums"
+                >
+                  <HardDriveDownload className="w-4 h-4 shrink-0" />
+                  Tải {ghRelease.exeAsset.name} ({formatFileSizeMb(ghRelease.exeAsset.sizeBytes)})
+                </a>
+              ) : (
+                <a
+                  href={getGitHubActionsUrl(normalizedRepo)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  Chưa có file .exe trong Release · Mở GitHub Actions để tạo
+                </a>
               )}
-              {exeError && (
-                <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 font-medium">
-                  {exeError}
+
+              {ghRelease.zipAsset && (
+                <a
+                  href={ghRelease.zipAsset.browserDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors whitespace-nowrap tabular-nums"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  Tải {ghRelease.zipAsset.name} ({formatFileSizeMb(ghRelease.zipAsset.sizeBytes)})
+                </a>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs text-slate-600">
+            {ghError ? (
+              <p className="text-amber-800 font-medium">{ghError}</p>
+            ) : (
+              <p>
+                Sau khi xuất mã nguồn lên GitHub, vào mục <span className="font-semibold text-slate-800">Settings &rarr; Pages</span> chọn nguồn <span className="font-semibold text-slate-800">GitHub Actions</span>. Hệ thống tự đẩy bản Web lên GitHub Pages và xuất bản file <span className="font-mono font-semibold text-slate-800">VideoAutoDesign-Setup.exe</span> trong mục <span className="font-semibold text-slate-800">Releases</span>.
+              </p>
+            )}
+            {hasValidRepo && (
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <a
+                  href={getGitHubReleasesPageUrl(normalizedRepo)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-orange-700 hover:underline"
+                >
+                  Mở trang GitHub Releases
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <a
+                  href={getGitHubActionsUrl(normalizedRepo)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-slate-700 hover:underline"
+                >
+                  Kiểm tra GitHub Actions Build
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Phần 2: Gói cài đặt trực tiếp .zip (hoạt động ngay trên Windows, không bị SmartScreen chặn) + PWA */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2.5 pb-3 border-b border-slate-200">
+          <Package className="w-5 h-5 text-orange-600 shrink-0" />
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Cài đặt trực tiếp trên máy Windows (không cần chờ GitHub Release)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Dùng gói cài chuẩn <span className="font-mono">Cai_Dat_App_Windows.bat</span> sạch sẽ, không bị Windows Defender chặn nhầm như file <span className="font-mono">.exe</span> tạo từ trình duyệt.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+          <div className="lg:col-span-3 p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between space-y-3">
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-bold text-slate-900">
+                Gói cài tự động Windows Offline (.zip)
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Tải về giải nén và bấm đúp <span className="font-mono font-semibold text-slate-900">Cai_Dat_App_Windows.bat</span>. Bộ cài tự sao chép ứng dụng Offline, tự cài Node.js &amp; FFmpeg nếu máy chưa có, bật Bridge chạy ngầm khi khởi động Windows, tạo shortcut Desktop và tự kết nối hoàn toàn.
+              </p>
+              {zipNote && (
+                <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 font-medium">
+                  {zipNote}
                 </div>
               )}
             </div>
 
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleDownloadWindowsExe();
-                  }}
-                  disabled={isPackagingExe}
-                  className="inline-flex items-center justify-center gap-2 flex-1 min-w-[230px] px-4 py-2.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 rounded-lg transition-colors whitespace-nowrap"
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleDownloadWindowsInstallerZip();
+                }}
+                disabled={isPackagingZip}
+                className="inline-flex items-center justify-center gap-2 flex-1 min-w-[220px] px-4 py-2.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <HardDriveDownload className="w-4 h-4 shrink-0" />
+                {isPackagingZip
+                  ? 'Đang đóng gói (.zip)...'
+                  : 'Tải gói cài đặt Windows (.zip)'}
+              </button>
+
+              {bridgeState !== 'connected' && (
+                <a
+                  href="bebros://start"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  title="Nếu bạn đã cài trên máy, bấm để bật nhanh Bridge chạy ngầm"
                 >
-                  <HardDriveDownload className="w-4 h-4 shrink-0" />
-                  {isPackagingExe
-                    ? 'Đang đóng gói VideoAutoDesign-Setup.exe...'
-                    : 'Tải VideoAutoDesign-Setup.exe'}
-                </button>
-
-                {bridgeState !== 'connected' && (
-                  <a
-                    href="bebros://start"
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    title="Nếu bạn đã cài .exe trước đó, bấm để đánh thức Bridge chạy ngầm"
-                  >
-                    <Play className="w-3.5 h-3.5 text-orange-600" />
-                    Bật Bridge đã cài
-                  </a>
-                )}
-              </div>
-
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Lưu ý Windows SmartScreen: nếu thấy thông báo bảo vệ tệp tải từ Internet, chọn <span className="font-semibold text-slate-700">More info</span> &rarr; <span className="font-semibold text-slate-700">Run anyway</span> để tiếp tục cài đặt.
-              </p>
+                  <Play className="w-3.5 h-3.5 text-orange-600" />
+                  Bật Bridge đã cài
+                </a>
+              )}
             </div>
           </div>
 
-          {/* Cài nhanh qua Edge / Chrome PWA */}
-          <div className="lg:col-span-2 p-5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between space-y-4">
-            <div className="space-y-2">
+          <div className="lg:col-span-2 p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between space-y-3">
+            <div className="space-y-1.5">
               <h3 className="text-sm font-bold text-slate-900">
-                Cài nhanh cửa sổ App (Edge / Chrome)
+                Ghim cửa sổ App qua Edge / Chrome
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Ghim thẳng giao diện Video Auto Design thành cửa sổ độc lập trên thanh Taskbar Windows và lưu bộ nhớ đệm offline trong trình duyệt.
+                Cài thẳng giao diện web hiện tại thành ứng dụng độc lập ngoài Taskbar Windows và lưu bộ nhớ đệm Offline.
               </p>
             </div>
 
@@ -297,7 +472,7 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
               </a>
             ) : (
               <div className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2.5">
-                Bấm biểu tượng <span className="font-semibold text-slate-900">Cài đặt App</span> ở góc phải thanh địa chỉ Chrome/Edge để ghim ra Desktop.
+                Bấm biểu tượng <span className="font-semibold text-slate-900">Cài đặt App</span> ở góc phải thanh địa chỉ Chrome/Edge.
               </div>
             )}
           </div>
@@ -383,40 +558,24 @@ export const WindowsBridgeView: React.FC<WindowsBridgeViewProps> = ({
         </div>
       </section>
 
-      {/* Tùy chọn thủ công (gọn trong details để giao diện chính 1-click sạch sẽ) */}
+      {/* Tùy chọn tải lẻ file cầu nối cho kỹ thuật viên */}
       <details className="bg-white border border-slate-200 rounded-xl p-5 group">
         <summary className="flex items-center justify-between gap-2 cursor-pointer list-none text-sm font-semibold text-slate-800">
           <span className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-orange-600 shrink-0" />
-            Tùy chọn tải thủ công cho kỹ thuật viên (.zip / .mjs / .bat)
+            Tải lẻ file cầu nối thủ công (.mjs / .bat)
           </span>
           <ChevronDown className="w-4 h-4 text-slate-500 transition-transform group-open:rotate-180 shrink-0" />
         </summary>
 
         <div className="pt-4 mt-4 border-t border-slate-200 space-y-4">
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Dùng khi máy không cho chạy trực tiếp tệp <span className="font-mono">.exe</span> hoặc bạn muốn tự cấu hình thư mục Node.js/FFmpeg riêng.
-          </p>
-
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                void handleDownloadWindowsInstallerZip();
-              }}
-              disabled={isPackagingZip}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-500 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <HardDriveDownload className="w-4 h-4" />
-              {isPackagingZip ? 'Đang đóng gói (.zip)...' : 'Tải gói cài đặt (.zip)'}
-            </button>
-
             <button
               type="button"
               onClick={() =>
                 downloadTextFile('bebros-windows-bridge.mjs', generateWindowsBridgeScript())
               }
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               Tải bebros-windows-bridge.mjs

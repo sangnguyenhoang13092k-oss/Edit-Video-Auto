@@ -1,0 +1,113 @@
+name: Deploy Web to GitHub Pages & Build Windows EXE Release
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-and-release"
+  cancel-in-progress: false
+
+jobs:
+  deploy-pages:
+    name: Build & Deploy Web to GitHub Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Build web app (relative GitHub Pages base)
+        run: npm run build
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-windows-release:
+    name: Build Native Windows Installer (.exe) & Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build offline web bundle
+        run: npm run build
+
+      - name: Prepare staging directory (Offline App + Bridge + Portable Node & FFmpeg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path "installer/staging/app" -Force | Out-Null
+          New-Item -ItemType Directory -Path "installer/staging/runtime" -Force | Out-Null
+
+          Copy-Item -Path "dist/*" -Destination "installer/staging/app" -Recurse -Force
+          npx tsx scripts/emit-bridge-files.ts "installer/staging" "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
+
+          # Download Node.js v22.14.0 portable win-x64
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip" -OutFile "node-win.zip" -UseBasicParsing
+          Expand-Archive -Path "node-win.zip" -DestinationPath "installer/staging/runtime" -Force
+          $nodeDir = Get-ChildItem -Path "installer/staging/runtime" -Directory -Filter "node-*" | Select-Object -First 1
+          Rename-Item -Path $nodeDir.FullName -NewName "node" -Force
+          Remove-Item "node-win.zip" -Force
+
+          # Download FFmpeg Essentials win-x64
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg-win.zip" -UseBasicParsing
+          Expand-Archive -Path "ffmpeg-win.zip" -DestinationPath "installer/staging/runtime" -Force
+          $ffDir = Get-ChildItem -Path "installer/staging/runtime" -Directory -Filter "ffmpeg-*" | Select-Object -First 1
+          Rename-Item -Path $ffDir.FullName -NewName "ffmpeg" -Force
+          Remove-Item "ffmpeg-win.zip" -Force
+
+          # Also create portable ZIP package (without bundling 100MB runtime inside zip if separate, or light zip + full exe)
+          Compress-Archive -Path "installer/staging/bebros-windows-bridge.mjs", "installer/staging/Chay_Trinh_Dieu_Khien.bat", "installer/staging/Chay_Bridge_An.vbs", "installer/staging/Mo_Video_Auto_Design_App.bat", "installer/staging/Cai_Dat_App_Windows.bat", "installer/staging/install.ps1", "installer/staging/Huong_Dan_Cai_Dat_Offline.txt", "installer/staging/app" -DestinationPath "Video-Auto-Design-Windows-App.zip" -Force
+
+      - name: Compile VideoAutoDesign-Setup.exe with NSIS
+        shell: cmd
+        run: |
+          makensis installer\windows-installer.nsi
+          move /y installer\VideoAutoDesign-Setup.exe VideoAutoDesign-Setup.exe
+
+      - name: Publish to GitHub Releases (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Video Auto Design v1.0.${{ github.run_number }} (Windows EXE & Offline App)
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            VideoAutoDesign-Setup.exe
+            Video-Auto-Design-Windows-App.zip
