@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="film" x1="112" y1="120" x2="400" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="32" y="32" width="448" height="448" rx="88" stroke="#60A5FA" stroke-opacity="0.28" stroke-width="4"/>
+  <!-- Stacked batch frames -->
+  <rect x="132" y="108" width="248" height="200" rx="28" fill="#60A5FA" fill-opacity="0.22"/>
+  <rect x="116" y="132" width="280" height="224" rx="30" fill="#93C5FD" fill-opacity="0.34"/>
+  <!-- Main studio canvas frame -->
+  <rect x="96" y="156" width="320" height="248" rx="32" fill="url(#film)"/>
+  <!-- Play triangle -->
+  <path d="M222 222L318 280L222 338V222Z" fill="#1D4ED8"/>
+  <!-- Accent timeline bar -->
+  <rect x="136" y="360" width="240" height="16" rx="8" fill="#CBD5E1"/>
+  <rect x="136" y="360" width="142" height="16" rx="8" fill="#2563EB"/>
+</svg>

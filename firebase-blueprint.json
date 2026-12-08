@@ -1,0 +1,176 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Lưu cấu hình thư mục, ánh xạ CapCut mẫu và quy tắc tách tên file của người dùng.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID người dùng sở hữu workspace",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceFolder": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "outputFolder": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "localAgentUrl": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "activeTemplateId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "mappingConfig": {
+          "type": "object",
+          "description": "Cấu hình ánh xạ 00000.jpg và Clip Ghép2"
+        },
+        "filenameRules": {
+          "type": "object",
+          "description": "Quy tắc tự tách thông tin từ tên file video"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "sourceFolder",
+        "outputFolder",
+        "localAgentUrl",
+        "activeTemplateId",
+        "mappingConfig",
+        "filenameRules",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CapCutTemplateRecord": {
+      "title": "CapCutTemplateRecord",
+      "description": "Thông tin và cấu trúc project CapCut mẫu được lưu lại sau khi tải lên.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "templateId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "windowsFolderPath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "canvasWidth": {
+          "type": "number"
+        },
+        "canvasHeight": {
+          "type": "number"
+        },
+        "totalDurationSec": {
+          "type": "number"
+        },
+        "draftContentPath": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "draftMetaPath": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "draftContent": {
+          "type": "object",
+          "description": "Dữ liệu parsed từ draft_content.json"
+        },
+        "draftMeta": {
+          "type": "object",
+          "description": "Dữ liệu parsed từ draft_meta_info.json"
+        },
+        "relativePaths": {
+          "type": "array",
+          "description": "Danh sách đường dẫn tệp trong thư mục mẫu (tối đa 250 tệp)"
+        },
+        "mediaSlots": {
+          "type": "array"
+        },
+        "textNodes": {
+          "type": "array"
+        },
+        "compoundClips": {
+          "type": "array"
+        },
+        "hasOutro": {
+          "type": "boolean"
+        },
+        "outroStartSec": {
+          "type": "number"
+        },
+        "outroDurationSec": {
+          "type": "number"
+        },
+        "missingAssets": {
+          "type": "array"
+        },
+        "uploadedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "templateId",
+        "folderName",
+        "canvasWidth",
+        "canvasHeight",
+        "totalDurationSec",
+        "draftContentPath",
+        "draftMetaPath",
+        "hasOutro",
+        "outroDurationSec",
+        "uploadedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/UserWorkspace"
+      },
+      "description": "Lưu thiết lập workspace cá nhân của người dùng."
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": {
+        "$ref": "#/entities/CapCutTemplateRecord"
+      },
+      "description": "Lưu project CapCut mẫu của người dùng để khôi phục sau khi tải lại trang."
+    }
+  }
+}

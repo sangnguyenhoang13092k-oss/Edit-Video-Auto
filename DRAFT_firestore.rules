@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidWorkspace(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'sourceFolder', 'outputFolder', 'localAgentUrl',
+          'activeTemplateId', 'mappingConfig', 'filenameRules', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sourceFolder', 'outputFolder', 'localAgentUrl',
+          'activeTemplateId', 'mappingConfig', 'filenameRules', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.sourceFolder is string && data.sourceFolder.size() <= 500
+        && data.outputFolder is string && data.outputFolder.size() <= 500
+        && data.localAgentUrl is string && data.localAgentUrl.size() <= 200
+        && data.activeTemplateId is string && data.activeTemplateId.size() <= 128
+        && data.mappingConfig is map
+        && data.filenameRules is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data, userId, templateId) {
+      return data.keys().hasAll([
+          'ownerId', 'templateId', 'folderName', 'canvasWidth', 'canvasHeight',
+          'totalDurationSec', 'draftContentPath', 'draftMetaPath',
+          'hasOutro', 'outroDurationSec', 'uploadedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'templateId', 'folderName', 'windowsFolderPath',
+          'canvasWidth', 'canvasHeight', 'totalDurationSec',
+          'draftContentPath', 'draftMetaPath', 'draftContent', 'draftMeta',
+          'relativePaths', 'mediaSlots', 'textNodes', 'compoundClips',
+          'hasOutro', 'outroStartSec', 'outroDurationSec', 'missingAssets',
+          'uploadedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.templateId is string && data.templateId == templateId && isValidId(data.templateId)
+        && data.folderName is string && data.folderName.size() > 0 && data.folderName.size() <= 200
+        && (!('windowsFolderPath' in data) || (data.windowsFolderPath is string && data.windowsFolderPath.size() <= 500))
+        && data.canvasWidth is number && data.canvasWidth > 0 && data.canvasWidth <= 8192
+        && data.canvasHeight is number && data.canvasHeight > 0 && data.canvasHeight <= 8192
+        && data.totalDurationSec is number && data.totalDurationSec >= 0 && data.totalDurationSec <= 86400
+        && data.draftContentPath is string && data.draftContentPath.size() <= 300
+        && data.draftMetaPath is string && data.draftMetaPath.size() <= 300
+        && (!('draftContent' in data) || data.draftContent is map)
+        && (!('draftMeta' in data) || data.draftMeta is map)
+        && (!('relativePaths' in data) || (data.relativePaths is list && data.relativePaths.size() <= 250 && (data.relativePaths.size() == 0 || data.relativePaths[0] is string)))
+        && (!('mediaSlots' in data) || (data.mediaSlots is list && data.mediaSlots.size() <= 50 && (data.mediaSlots.size() == 0 || data.mediaSlots[0] is map)))
+        && (!('textNodes' in data) || (data.textNodes is list && data.textNodes.size() <= 100 && (data.textNodes.size() == 0 || data.textNodes[0] is map)))
+        && (!('compoundClips' in data) || (data.compoundClips is list && data.compoundClips.size() <= 30 && (data.compoundClips.size() == 0 || data.compoundClips[0] is string)))
+        && data.hasOutro is bool
+        && (!('outroStartSec' in data) || data.outroStartSec == null || data.outroStartSec is number)
+        && data.outroDurationSec is number && data.outroDurationSec >= 0 && data.outroDurationSec <= 3600
+        && (!('missingAssets' in data) || (data.missingAssets is list && data.missingAssets.size() <= 50 && (data.missingAssets.size() == 0 || data.missingAssets[0] is map)))
+        && data.uploadedAt is string && data.uploadedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/workspaces/{workspaceId} {
+      allow get: if isOwner(userId) && isValidId(workspaceId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sourceFolder', 'outputFolder', 'localAgentUrl',
+          'activeTemplateId', 'mappingConfig', 'filenameRules', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(workspaceId);
+    }
+
+    match /users/{userId}/templates/{templateId} {
+      allow get: if isOwner(userId) && isValidId(templateId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(templateId)
+        && isValidTemplate(incoming(), userId, templateId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(templateId)
+        && isValidTemplate(incoming(), userId, templateId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().templateId == existing().templateId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'folderName', 'windowsFolderPath', 'canvasWidth', 'canvasHeight',
+          'totalDurationSec', 'draftContentPath', 'draftMetaPath',
+          'draftContent', 'draftMeta', 'relativePaths', 'mediaSlots',
+          'textNodes', 'compoundClips', 'hasOutro', 'outroStartSec',
+          'outroDurationSec', 'missingAssets', 'uploadedAt', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(templateId);
+    }
+  }
+}

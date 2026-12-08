@@ -1,0 +1,8 @@
+{
+  "name": "CapCut Auto Studio And App",
+  "description": "Ứng dụng sản xuất video thí sinh hàng loạt từ thư mục project CapCut mẫu trên Windows 10.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
